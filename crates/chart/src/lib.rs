@@ -126,11 +126,11 @@ impl Chart {
     fn generate(seed: Seed, params: &Params) -> Result<Self, GenError> {
         Self::validate_params(params)?;
 
-        let seeds = Self::derive_seeds(seed);
-        let world = Self::generate_attempt(seeds.0, params, MAX_GENERATION_ATTEMPTS)?;
+        let (map_seed, weather_seed) = Self::derive_seeds(seed);
+        let world = Self::generate_attempt(map_seed, params, MAX_GENERATION_ATTEMPTS)?;
 
         let chart = Chart {
-            weather_seed: seeds.1,
+            weather_seed: weather_seed,
             map: world.map,
         };
 
