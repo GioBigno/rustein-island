@@ -2,7 +2,7 @@
 #![deny(clippy::pedantic)]
 
 use ap_2026_common_code::geometry::{Cell, DefaultMap, Map, Terrain};
-use ap_2026_common_code::shared::{IslandId, Params, Round, Seed, ShipId, TurnToken};
+use ap_2026_common_code::shared::{IslandId, Params, Seed};
 use rand::rngs::StdRng;
 use rand::seq::SliceRandom;
 use rand::{Rng, RngExt, SeedableRng};
@@ -77,7 +77,7 @@ impl Chart {
     /// Returns a shared reference to the Archipelago [`Map`].
     ///
     /// The returned map exposes only the public terrain layout
-    ///  and never changes over the course of the game.
+    /// and never changes over the course of the game.
     #[must_use]
     pub fn map(&self) -> &impl Map {
         &self.map
@@ -106,7 +106,7 @@ impl Chart {
 
         if params.bombard_range > params.vision_range {
             return Err(InvalidParams(
-                "bombard_range must be less than or equals to vision_range",
+                "bombard_range must be less than or equal to vision_range",
             ));
         }
 
@@ -186,7 +186,7 @@ impl Chart {
         //Cells that have to remain empty
         let mut reserved_corners: BTreeSet<Cell> = BTreeSet::new();
 
-        //Insert the six vertecies and their neighbours
+        //Insert the six vertices and their neighbours
 
         let r = params.archipelago_radius.cast_signed();
         let corners = [
@@ -194,8 +194,8 @@ impl Chart {
             Cell { q: r, r: -r },
             Cell { q: 0, r: -r },
             Cell { q: -r, r: 0 },
-            Cell { q: -r, r: r },
-            Cell { q: 0, r: r },
+            Cell { q: -r, r },
+            Cell { q: 0, r },
         ];
 
         for corner in corners {
