@@ -283,3 +283,203 @@ impl Chart {
         todo!()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    fn assert_invalid_params(params: &Params) {
+        let err = Chart::validate_params(params).expect_err("expected params validation to fail");
+        let GenError::InvalidParams(msg) = err else {
+            panic!("expected GenError::InvalidParams, got {err:?}");
+        };
+        assert!(!msg.is_empty(), "error message must be descriptive and non-empty");
+
+        let gen_err = Chart::generate(42, params)
+            .err()
+            .expect("expected Chart::generate to fail on invalid params");
+        assert_eq!(gen_err, err);
+    }
+
+    #[test]
+    fn derive_seeds_is_deterministic() {
+        for game_seed in [0, 1, 42, 123_456_789, u64::MAX] {
+            let first = Chart::derive_seeds(game_seed);
+            let second = Chart::derive_seeds(game_seed);
+            assert_eq!(first, second);
+        }
+    }
+
+    #[test]
+    fn derive_seeds_produces_distinct_independent_seeds() {
+        for game_seed in [0, 1, 42, 123_456_789, u64::MAX] {
+            let (map_seed, weather_seed) = Chart::derive_seeds(game_seed);
+            assert_ne!(map_seed, weather_seed);
+            assert_ne!(map_seed, game_seed);
+            assert_ne!(weather_seed, game_seed);
+        }
+    }
+
+    #[test]
+    fn derive_seeds_distinct_game_seeds_produce_distinct_outputs() {
+        let game_seeds = [0, 1, 2, 42, 999_999, u64::MAX - 1, u64::MAX];
+        let mut map_seeds = BTreeSet::new();
+        let mut weather_seeds = BTreeSet::new();
+
+        for game_seed in game_seeds {
+            let (map_seed, weather_seed) = Chart::derive_seeds(game_seed);
+            assert!(
+                map_seeds.insert(map_seed),
+                "duplicate map_seed for game_seed {game_seed}"
+            );
+            assert!(
+                weather_seeds.insert(weather_seed),
+                "duplicate weather_seed for game_seed {game_seed}"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_params_accepts_default() {
+        assert_eq!(Chart::validate_params(&Params::default()), Ok(()));
+    }
+
+    #[test]
+    fn validate_params_accepts_zero_cliffs_and_rocks() {
+        let params = Params::default().with_cliff_count(0).with_rock_count(0);
+        assert_eq!(Chart::validate_params(&params), Ok(()));
+    }
+
+    #[test]
+    fn validate_params_accepts_minimum_valid_boundaries() {
+        let params = Params::default()
+            .with_archipelago_radius(3)
+            .with_vision_range(2)
+            .with_bombard_range(2)
+            .with_island_count(1)
+            .with_cliff_count(0)
+            .with_rock_count(0)
+            .with_hull_strength(1)
+            .with_round_cap(1)
+            .with_round_deadline_ms(1);
+        assert_eq!(Chart::validate_params(&params), Ok(()));
+    }
+
+    #[test]
+    fn validate_params_accepts_zero_vision_and_combat_values() {
+        let params = Params::default()
+            .with_archipelago_radius(3)
+            .with_vision_range(0)
+            .with_bombard_range(0)
+            .with_bombard_damage(0)
+            .with_island_count(1)
+            .with_cliff_count(0)
+            .with_rock_count(0);
+        assert_eq!(Chart::validate_params(&params), Ok(()));
+    }
+
+    #[test]
+    fn validate_params_accepts_exact_unreserved_cell_capacity() {
+        // Radius 3 has 3 * 3 * 4 + 1 = 37 total cells and 24 reserved corner cells -> 13 unreserved cells.
+        // 1 island + 6 cliffs + 5 rocks + 1 treasure = 13 required cells.
+        let params = Params::default()
+            .with_archipelago_radius(3)
+            .with_vision_range(2)
+            .with_bombard_range(1)
+            .with_island_count(1)
+            .with_cliff_count(6)
+            .with_rock_count(5);
+        assert_eq!(Chart::validate_params(&params), Ok(()));
+    }
+
+    #[test]
+    fn validate_params_rejects_radius_below_minimum() {
+        for radius in 0..3 {
+            let params = Params::default()
+                .with_archipelago_radius(radius)
+                .with_vision_range(0)
+                .with_bombard_range(0)
+                .with_island_count(1)
+                .with_cliff_count(0)
+                .with_rock_count(0);
+            assert_invalid_params(&params);
+        }
+    }
+
+    #[test]
+    fn validate_params_rejects_overflowing_radius() {
+        // 3 * 37_837 * 37_838 + 1 overflows u32.
+        for radius in [37_837, u32::MAX] {
+            let params = Params::default().with_archipelago_radius(radius);
+            assert_invalid_params(&params);
+        }
+    }
+
+    #[test]
+    fn validate_params_rejects_radius_not_greater_than_vision_range() {
+        let equal = Params::default().with_archipelago_radius(6).with_vision_range(6);
+        assert_invalid_params(&equal);
+
+        let smaller = Params::default().with_archipelago_radius(6).with_vision_range(7);
+        assert_invalid_params(&smaller);
+    }
+
+    #[test]
+    fn validate_params_rejects_bombard_range_exceeding_vision_range() {
+        let params = Params::default().with_vision_range(4).with_bombard_range(5);
+        assert_invalid_params(&params);
+    }
+
+    #[test]
+    fn validate_params_rejects_zero_island_count() {
+        let params = Params::default().with_island_count(0);
+        assert_invalid_params(&params);
+    }
+
+    #[test]
+    fn validate_params_rejects_zero_hull_strength() {
+        let params = Params::default().with_hull_strength(0);
+        assert_invalid_params(&params);
+    }
+
+    #[test]
+    fn validate_params_rejects_zero_round_cap() {
+        let params = Params::default().with_round_cap(0);
+        assert_invalid_params(&params);
+    }
+
+    #[test]
+    fn validate_params_rejects_zero_round_deadline_ms() {
+        let params = Params::default().with_round_deadline_ms(0);
+        assert_invalid_params(&params);
+    }
+
+    #[test]
+    fn validate_params_rejects_insufficient_unreserved_cells() {
+        // Radius 3 has 13 unreserved cells; 1 + 6 + 6 + 1 = 14 required cells.
+        let params = Params::default()
+            .with_archipelago_radius(3)
+            .with_vision_range(2)
+            .with_bombard_range(1)
+            .with_island_count(1)
+            .with_cliff_count(6)
+            .with_rock_count(6);
+        assert_invalid_params(&params);
+    }
+
+    #[test]
+    fn generate_returns_exhausted_attempts_when_placement_impossible() {
+        // Passes validate_params (10 + 0 + 0 + 1 = 11 <= 13), but 10 non-adjacent islands
+        // cannot fit into the 13 unreserved cells of a radius-3 map.
+        let params = Params::default()
+            .with_archipelago_radius(3)
+            .with_vision_range(2)
+            .with_bombard_range(1)
+            .with_island_count(10)
+            .with_cliff_count(0)
+            .with_rock_count(0);
+        assert_eq!(Chart::validate_params(&params), Ok(()));
+        assert_eq!(Chart::generate(42, &params).err(), Some(GenError::ExhaustedAttempts));
+    }
+}
