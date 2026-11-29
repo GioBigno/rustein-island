@@ -1,7 +1,7 @@
 #![deny(unsafe_code)]
 #![deny(clippy::pedantic)]
 
-use ap_2026_common_code::geometry::{Cell, Terrain};
+use ap_2026_common_code::geometry::{Cell, DefaultMap, Map, Terrain};
 use ap_2026_common_code::shared::{IslandId, Params, Round, Seed, ShipId, TurnToken};
 use rand::rngs::StdRng;
 use rand::seq::SliceRandom;
@@ -25,6 +25,8 @@ const MAX_ISLAND_SIZE: u8 = 3;
 
 //TODO use Chart trait when available
 struct Chart {
+    map: DefaultMap,
+    weather_seed: Seed,
     //fn validate(&self, ship: ShipId, action: &Action) -> Result<Self::ValidatedAction, Rejection>;
 
     //fn apply(&mut self, action: Self::ValidatedAction) -> Vec<Report>;
@@ -43,12 +45,39 @@ struct Chart {
     //fn round(&self) -> Round;
 }
 
+struct GeneratedWorld {
+    map: DefaultMap,
+    // treasure: Cell,
+    // clues: BTreeMap<IslandId, Clue>,
+}
+
 impl Chart {
-    fn generate(seed: Seed, params: &Params) -> Result<Self, GenError> {
-        Chart::generate_attempt(seed, params, MAX_GENRATION_ATTEMPTS)
+    fn derive_seeds(game_seed: Seed) -> (Seed, Seed) {
+        let mut rng = StdRng::seed_from_u64(game_seed);
+
+        let map_seed = rng.next_u64();
+        let weather_seed = rng.next_u64();
+
+        (map_seed, weather_seed)
     }
 
-    fn generate_attempt(seed: Seed, params: &Params, remaining_attempts: u8) -> Result<Self, GenError> {
+    fn weather_seed(&self) -> Seed {
+        self.weather_seed
+    }
+
+    fn generate(seed: Seed, params: &Params) -> Result<Self, GenError> {
+        let seeds = Self::derive_seeds(seed);
+        let world = Self::generate_attempt(seeds.0, params, MAX_GENRATION_ATTEMPTS)?;
+
+        let chart = Chart {
+            weather_seed: seeds.1,
+            map: world.map,
+        };
+
+        Ok(chart)
+    }
+
+    fn generate_attempt(seed: Seed, params: &Params, remaining_attempts: u8) -> Result<GeneratedWorld, GenError> {
         if remaining_attempts == 0 {
             return Err(GenError::ExhaustedAttempts);
         }
