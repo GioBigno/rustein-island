@@ -19,7 +19,7 @@ pub enum GenError {
     ExhaustedAttempts,
 }
 
-const MAX_GENRATION_ATTEMPTS: u8 = 20;
+const MAX_GENERATION_ATTEMPTS: u8 = 20;
 const MIN_ISLAND_SIZE: u8 = 1;
 const MAX_ISLAND_SIZE: u8 = 3;
 const MIN_ARCHIPELAGO_RADIUS: u32 = 3;
@@ -89,7 +89,9 @@ impl Chart {
         }
 
         if params.bombard_range > params.vision_range {
-            return Err(InvalidParams("bombard_range must be smaller or equals to visian_range"));
+            return Err(InvalidParams(
+                "bombard_range must be less than or equals to vision_range",
+            ));
         }
 
         if params.island_count < 1 {
@@ -125,7 +127,7 @@ impl Chart {
         Self::validate_params(params)?;
 
         let seeds = Self::derive_seeds(seed);
-        let world = Self::generate_attempt(seeds.0, params, MAX_GENRATION_ATTEMPTS)?;
+        let world = Self::generate_attempt(seeds.0, params, MAX_GENERATION_ATTEMPTS)?;
 
         let chart = Chart {
             weather_seed: seeds.1,
