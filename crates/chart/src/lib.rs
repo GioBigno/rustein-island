@@ -46,7 +46,6 @@ pub struct Chart {
     //fn outcome(&self) -> Option<Outcome>;
 
     //fn params(&self) -> Params;
-    //fn map(&self) -> &impl Map;
     //fn round(&self) -> Round;
 }
 
@@ -73,6 +72,15 @@ impl Chart {
     #[must_use]
     pub fn weather_seed(&self) -> Seed {
         self.weather_seed
+    }
+
+    /// Returns a shared reference to the Archipelago [`Map`].
+    ///
+    /// The returned map exposes only the public terrain layout
+    ///  and never changes over the course of the game.
+    #[must_use]
+    pub fn map(&self) -> &impl Map {
+        &self.map
     }
 
     fn validate_params(params: &Params) -> Result<(), GenError> {
