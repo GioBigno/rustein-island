@@ -22,6 +22,8 @@ pub enum GenError {
 const MAX_GENRATION_ATTEMPTS: u8 = 20;
 const MIN_ISLAND_SIZE: u8 = 1;
 const MAX_ISLAND_SIZE: u8 = 3;
+const MIN_ARCHIPELAGO_RADIUS: u32 = 3;
+const RESERVED_CORNER_CELLS: u32 = 24; // 4 cells at every corner
 
 //TODO use Chart trait when available
 struct Chart {
@@ -65,7 +67,63 @@ impl Chart {
         self.weather_seed
     }
 
+    fn validate_params(params: &Params) -> Result<(), GenError> {
+        if params.archipelago_radius < MIN_ARCHIPELAGO_RADIUS {
+            return Err(InvalidParams("archipelago_radius must be at least 3"));
+        }
+
+        let Some(total_cells) = params
+            .archipelago_radius
+            .checked_add(1)
+            .and_then(|n| n.checked_mul(params.archipelago_radius))
+            .and_then(|n| n.checked_mul(3))
+            .and_then(|n| n.checked_add(1))
+        else {
+            return Err(InvalidParams(
+                "archipelago_radius is too large (cell count overflows u32)",
+            ));
+        };
+
+        if params.archipelago_radius <= params.vision_range {
+            return Err(InvalidParams("archipelago_radius must be greater than vision_range"));
+        }
+
+        if params.bombard_range > params.vision_range {
+            return Err(InvalidParams("bombard_range must be smaller or equals to visian_range"));
+        }
+
+        if params.island_count < 1 {
+            return Err(InvalidParams("island_count must be at least 1"));
+        }
+
+        if params.hull_strength < 1 {
+            return Err(InvalidParams("hull_strength must be at least 1"));
+        }
+
+        if params.round_cap < 1 {
+            return Err(InvalidParams("round_cap must be at least 1"));
+        }
+
+        if params.round_deadline_ms < 1 {
+            return Err(InvalidParams("round_deadline_ms must be at least 1"));
+        }
+
+        let unreserved_cells = total_cells - RESERVED_CORNER_CELLS;
+        let required_cells =
+            u32::from(params.island_count) + u32::from(params.cliff_count) + u32::from(params.rock_count) + 1;
+
+        if required_cells > unreserved_cells {
+            return Err(InvalidParams(
+                "not enough unreserved cells for islands, cliffs, rocks, and treasure",
+            ));
+        }
+
+        Ok(())
+    }
+
     fn generate(seed: Seed, params: &Params) -> Result<Self, GenError> {
+        Self::validate_params(params)?;
+
         let seeds = Self::derive_seeds(seed);
         let world = Self::generate_attempt(seeds.0, params, MAX_GENRATION_ATTEMPTS)?;
 
@@ -80,14 +138,6 @@ impl Chart {
     fn generate_attempt(seed: Seed, params: &Params, remaining_attempts: u8) -> Result<GeneratedWorld, GenError> {
         if remaining_attempts == 0 {
             return Err(GenError::ExhaustedAttempts);
-        }
-
-        if params.archipelago_radius <= params.vision_range {
-            return Err(InvalidParams(""));
-        }
-
-        if params.bombard_range > params.vision_range {
-            return Err(InvalidParams(""));
         }
 
         let mut rng = StdRng::seed_from_u64(seed);
