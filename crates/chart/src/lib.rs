@@ -8,6 +8,7 @@ use rand::seq::SliceRandom;
 use rand::{Rng, RngExt, SeedableRng};
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::collections::VecDeque;
 
 use crate::GenError::InvalidParams;
 
@@ -137,6 +138,29 @@ impl Chart {
         }
 
         Ok(())
+    }
+
+    fn is_clear_water_connected(sea: &BTreeMap<Cell, Terrain>) -> bool {
+        let Some((&start_cell, _)) = sea.iter().find(|(_, terrain)| **terrain == Terrain::Clear) else {
+            return false;
+        };
+
+        let mut visited: BTreeSet<Cell> = BTreeSet::new();
+        let mut queue: VecDeque<Cell> = VecDeque::new();
+
+        queue.push_back(start_cell);
+        visited.insert(start_cell);
+
+        while let Some(curr_cell) = queue.pop_front() {
+            for neighbour in curr_cell.neighbours() {
+                if sea.get(&neighbour) == Some(&Terrain::Clear) && visited.insert(neighbour) {
+                    queue.push_back(neighbour);
+                }
+            }
+        }
+
+        let total_clear_cells = sea.values().filter(|t| **t == Terrain::Clear).count();
+        visited.len() == total_clear_cells
     }
 
     /// Generates a new [`Chart`] deterministically from a game `seed` and `params`.
@@ -278,6 +302,11 @@ impl Chart {
         availables.shuffle(&mut rng);
         for cell in availables.into_iter().take(usize::from(params.rock_count)) {
             sea.insert(cell, Terrain::Rock);
+        }
+
+        //Check water connectivity
+        if !Self::is_clear_water_connected(&sea) {
+            return Chart::generate_attempt(seed.wrapping_add(1), params, remaining_attempts - 1);
         }
 
         todo!()
@@ -481,5 +510,121 @@ mod tests {
             .with_rock_count(0);
         assert_eq!(Chart::validate_params(&params), Ok(()));
         assert_eq!(Chart::generate(42, &params).err(), Some(GenError::ExhaustedAttempts));
+    }
+
+    fn clear_disc(radius: u32) -> BTreeMap<Cell, Terrain> {
+        Cell { q: 0, r: 0 }
+            .disc(radius)
+            .map(|cell| (cell, Terrain::Clear))
+            .collect()
+    }
+
+    #[test]
+    fn is_clear_water_connected_accepts_all_clear_disc() {
+        let sea = clear_disc(3);
+        assert!(Chart::is_clear_water_connected(&sea));
+    }
+
+    #[test]
+    fn is_clear_water_connected_accepts_single_clear_cell() {
+        let mut sea = BTreeMap::new();
+        sea.insert(Cell { q: 0, r: 0 }, Terrain::Clear);
+        assert!(Chart::is_clear_water_connected(&sea));
+
+        // Still connected when surrounded by impassable terrain with no other clear cells.
+        for neighbour in (Cell { q: 0, r: 0 }).neighbours() {
+            sea.insert(neighbour, Terrain::Rock);
+        }
+        assert!(Chart::is_clear_water_connected(&sea));
+    }
+
+    #[test]
+    fn is_clear_water_connected_rejects_empty_and_no_clear_maps() {
+        let empty: BTreeMap<Cell, Terrain> = BTreeMap::new();
+        assert!(!Chart::is_clear_water_connected(&empty));
+
+        let mut no_clear = BTreeMap::new();
+        no_clear.insert(Cell { q: 0, r: 0 }, Terrain::Island(IslandId(0)));
+        no_clear.insert(Cell { q: 1, r: 0 }, Terrain::Cliff);
+        no_clear.insert(Cell { q: 0, r: 1 }, Terrain::Rock);
+        assert!(!Chart::is_clear_water_connected(&no_clear));
+    }
+
+    #[test]
+    fn is_clear_water_connected_accepts_map_with_non_blocking_obstacles() {
+        let mut sea = clear_disc(3);
+        sea.insert(Cell { q: 0, r: 0 }, Terrain::Island(IslandId(0)));
+        sea.insert(Cell { q: 1, r: 0 }, Terrain::Island(IslandId(0)));
+        sea.insert(Cell { q: -2, r: 1 }, Terrain::Cliff);
+        sea.insert(Cell { q: 0, r: -1 }, Terrain::Rock);
+        sea.insert(Cell { q: -1, r: 0 }, Terrain::Rock);
+        assert!(Chart::is_clear_water_connected(&sea));
+    }
+
+    #[test]
+    fn is_clear_water_connected_rejects_pocket_enclosed_by_rocks() {
+        let mut sea = clear_disc(2);
+        for neighbour in (Cell { q: 0, r: 0 }).neighbours() {
+            sea.insert(neighbour, Terrain::Rock);
+        }
+        assert!(!Chart::is_clear_water_connected(&sea));
+    }
+
+    #[test]
+    fn is_clear_water_connected_rejects_pocket_enclosed_by_land() {
+        let mut sea = clear_disc(2);
+        for (idx, neighbour) in (Cell { q: 0, r: 0 }).neighbours().into_iter().enumerate() {
+            let terrain = if idx % 2 == 0 {
+                Terrain::Island(IslandId(0))
+            } else {
+                Terrain::Cliff
+            };
+            sea.insert(neighbour, terrain);
+        }
+        assert!(!Chart::is_clear_water_connected(&sea));
+    }
+
+    #[test]
+    fn is_clear_water_connected_rejects_pocket_enclosed_by_mixed_rock_and_land() {
+        let mut sea = clear_disc(2);
+        let ring = [
+            Terrain::Rock,
+            Terrain::Cliff,
+            Terrain::Island(IslandId(0)),
+            Terrain::Rock,
+            Terrain::Cliff,
+            Terrain::Island(IslandId(1)),
+        ];
+        for (neighbour, terrain) in (Cell { q: 0, r: 0 }).neighbours().into_iter().zip(ring) {
+            sea.insert(neighbour, terrain);
+        }
+        assert!(!Chart::is_clear_water_connected(&sea));
+    }
+
+    #[test]
+    fn is_clear_water_connected_does_not_traverse_rock_or_land_bridges() {
+        for blocker in [Terrain::Rock, Terrain::Cliff, Terrain::Island(IslandId(0))] {
+            let mut sea = BTreeMap::new();
+            sea.insert(Cell { q: -1, r: 0 }, Terrain::Clear);
+            sea.insert(Cell { q: 0, r: 0 }, blocker);
+            sea.insert(Cell { q: 1, r: 0 }, Terrain::Clear);
+            assert!(
+                !Chart::is_clear_water_connected(&sea),
+                "clear cells must not connect through {blocker:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn is_clear_water_connected_rejects_disc_bisected_by_wall() {
+        let mut sea = clear_disc(2);
+        for q in -2..=2 {
+            sea.insert(Cell { q, r: 0 }, Terrain::Rock);
+        }
+        assert!(!Chart::is_clear_water_connected(&sea));
+
+        // Opening a single clear channel reconnects both halves.
+        sea.insert(Cell { q: 0, r: 0 }, Terrain::Clear);
+        assert!(Chart::is_clear_water_connected(&sea));
     }
 }
