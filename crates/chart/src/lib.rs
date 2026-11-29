@@ -26,7 +26,11 @@ const MIN_ARCHIPELAGO_RADIUS: u32 = 3;
 const RESERVED_CORNER_CELLS: u32 = 24; // 4 cells at every corner
 
 //TODO use Chart trait when available
-struct Chart {
+/// Authoritative, deterministic game engine for an Archipelago match.
+///
+/// A `Chart` owns the generated map and exposes only the derived weather seed,
+/// ensuring that information given to Ships reveals nothing about the hidden world state.
+pub struct Chart {
     map: DefaultMap,
     weather_seed: Seed,
     //fn validate(&self, ship: ShipId, action: &Action) -> Result<Self::ValidatedAction, Rejection>;
@@ -43,7 +47,6 @@ struct Chart {
 
     //fn params(&self) -> Params;
     //fn map(&self) -> &impl Map;
-    //fn weather_seed(&self) -> Seed;
     //fn round(&self) -> Round;
 }
 
@@ -63,7 +66,12 @@ impl Chart {
         (map_seed, weather_seed)
     }
 
-    fn weather_seed(&self) -> Seed {
+    /// Returns the deterministic weather [`Seed`] for this game.
+    ///
+    /// This seed is derived independently from the map generation stream so that
+    /// exposing it to Ships reveals nothing about the game seed or map layout.
+    #[must_use]
+    pub fn weather_seed(&self) -> Seed {
         self.weather_seed
     }
 
@@ -123,7 +131,24 @@ impl Chart {
         Ok(())
     }
 
-    fn generate(seed: Seed, params: &Params) -> Result<Self, GenError> {
+    /// Generates a new [`Chart`] deterministically from a game `seed` and `params`.
+    ///
+    /// Given the same `seed` and `params`, this function always produces the same
+    /// map and weather seed. It derives two independent
+    /// seeds so that [`Chart::weather_seed`] reveals nothing about map generation.
+    ///
+    /// # Errors
+    ///
+    /// Returns:
+    /// - [`GenError::InvalidParams`] if `params` violates any game or geometric invariant.
+    /// - [`GenError::ExhaustedAttempts`] if a valid Archipelago cannot be constructed
+    ///   within `MAX_GENERATION_ATTEMPTS` attempts.
+    ///
+    /// # Panics
+    ///
+    /// Currently panics via `todo!()` while map/treasure/clue finalization is still
+    /// work in progress.
+    pub fn generate(seed: Seed, params: &Params) -> Result<Self, GenError> {
         Self::validate_params(params)?;
 
         let (map_seed, weather_seed) = Self::derive_seeds(seed);
