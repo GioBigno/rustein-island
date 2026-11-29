@@ -130,7 +130,7 @@ impl Chart {
         let world = Self::generate_attempt(map_seed, params, MAX_GENERATION_ATTEMPTS)?;
 
         let chart = Chart {
-            weather_seed: weather_seed,
+            weather_seed,
             map: world.map,
         };
 
