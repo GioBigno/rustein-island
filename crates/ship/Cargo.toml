@@ -7,6 +7,8 @@ description = "Autonomous ship"
 
 [dependencies]
 ap-2026-common-code.workspace = true
+crossbeam-channel = "0.5.17"
+log = "0.4.35"
 
 [dev-dependencies]
 proptest = "1"
