@@ -34,6 +34,8 @@ const RESERVED_CORNER_CELLS: u32 = 24; // 4 cells at every corner
 pub struct Chart {
     map: DefaultMap,
     weather_seed: Seed,
+    #[allow(dead_code)]
+    treasure_cell: Cell,
     //fn validate(&self, ship: ShipId, action: &Action) -> Result<Self::ValidatedAction, Rejection>;
 
     //fn apply(&mut self, action: Self::ValidatedAction) -> Vec<Report>;
@@ -52,7 +54,7 @@ pub struct Chart {
 
 struct GeneratedWorld {
     map: DefaultMap,
-    // treasure: Cell,
+    treasure: Cell,
     // clues: BTreeMap<IslandId, Clue>,
 }
 
@@ -163,6 +165,31 @@ impl Chart {
         visited.len() == total_clear_cells
     }
 
+    fn select_treasure_cell(
+        sea: &BTreeMap<Cell, Terrain>,
+        reserved_corners: &BTreeSet<Cell>,
+        rng: &mut impl RngExt,
+    ) -> Option<Cell> {
+        let availables: Vec<Cell> = sea
+            .iter()
+            .filter(|&(cell, terrain)| {
+                *terrain == Terrain::Clear
+                    && !reserved_corners.contains(cell)
+                    && cell
+                        .neighbours()
+                        .iter()
+                        .all(|neighbour| sea.get(neighbour).is_none_or(Terrain::is_water))
+            })
+            .map(|(&cell, _)| cell)
+            .collect();
+
+        if availables.is_empty() {
+            return None;
+        }
+
+        Some(availables[rng.random_range(0..availables.len())])
+    }
+
     /// Generates a new [`Chart`] deterministically from a game `seed` and `params`.
     ///
     /// Given the same `seed` and `params`, this function always produces the same
@@ -189,6 +216,7 @@ impl Chart {
         let chart = Chart {
             weather_seed,
             map: world.map,
+            treasure_cell: world.treasure,
         };
 
         Ok(chart)
@@ -309,7 +337,16 @@ impl Chart {
             return Chart::generate_attempt(seed.wrapping_add(1), params, remaining_attempts - 1);
         }
 
-        todo!()
+        //Pick a clear water cell for treasure
+        let Some(treasure) = Self::select_treasure_cell(&sea, &reserved_corners, &mut rng) else {
+            return Chart::generate_attempt(seed.wrapping_add(1), params, remaining_attempts - 1);
+        };
+
+        let Ok(map) = DefaultMap::try_new(params.archipelago_radius, sea.clone()) else {
+            return Chart::generate_attempt(seed.wrapping_add(1), params, remaining_attempts - 1);
+        };
+
+        Ok(GeneratedWorld { map, treasure })
     }
 }
 
@@ -626,5 +663,249 @@ mod tests {
         // Opening a single clear channel reconnects both halves.
         sea.insert(Cell { q: 0, r: 0 }, Terrain::Clear);
         assert!(Chart::is_clear_water_connected(&sea));
+    }
+
+    fn reserved_corners_for_radius(radius: u32) -> BTreeSet<Cell> {
+        let r = radius.cast_signed();
+        let corners = [
+            Cell { q: r, r: 0 },
+            Cell { q: r, r: -r },
+            Cell { q: 0, r: -r },
+            Cell { q: -r, r: 0 },
+            Cell { q: -r, r },
+            Cell { q: 0, r },
+        ];
+        let mut reserved = BTreeSet::new();
+        for corner in corners {
+            reserved.insert(corner);
+            for neighbour in corner.neighbours() {
+                reserved.insert(neighbour);
+            }
+        }
+        reserved
+    }
+
+    #[test]
+    fn select_treasure_cell_picks_only_clear_water() {
+        let target = Cell { q: 3, r: 0 };
+        let mut sea = BTreeMap::new();
+        sea.insert(Cell { q: 0, r: 0 }, Terrain::Island(IslandId(0)));
+        sea.insert(Cell { q: 1, r: 0 }, Terrain::Cliff);
+        sea.insert(Cell { q: 2, r: 0 }, Terrain::Rock);
+        sea.insert(target, Terrain::Clear);
+
+        let reserved = BTreeSet::new();
+        for seed in 0..20 {
+            let mut rng = StdRng::seed_from_u64(seed);
+            assert_eq!(Chart::select_treasure_cell(&sea, &reserved, &mut rng), Some(target));
+        }
+    }
+
+    #[test]
+    fn select_treasure_cell_excludes_reserved_corners_and_their_neighbours() {
+        let sea = clear_disc(3);
+        let reserved = reserved_corners_for_radius(3);
+
+        for seed in 0..100 {
+            let mut rng = StdRng::seed_from_u64(seed);
+            let cell = Chart::select_treasure_cell(&sea, &reserved, &mut rng)
+                .expect("radius-3 clear disc must have unreserved treasure candidates");
+            assert!(
+                !reserved.contains(&cell),
+                "selected cell {cell:?} must not be a corner or adjacent to one"
+            );
+            assert_eq!(sea.get(&cell), Some(&Terrain::Clear));
+        }
+    }
+
+    #[test]
+    fn select_treasure_cell_excludes_cells_adjacent_to_island() {
+        let mut sea = clear_disc(2);
+        let island_cell = Cell { q: 0, r: 0 };
+        sea.insert(island_cell, Terrain::Island(IslandId(0)));
+        let forbidden: BTreeSet<Cell> = std::iter::once(island_cell).chain(island_cell.neighbours()).collect();
+
+        let reserved = BTreeSet::new();
+        for seed in 0..100 {
+            let mut rng = StdRng::seed_from_u64(seed);
+            let cell = Chart::select_treasure_cell(&sea, &reserved, &mut rng)
+                .expect("outer ring cells should remain eligible");
+            assert!(
+                !forbidden.contains(&cell),
+                "selected cell {cell:?} must not be on or adjacent to an island"
+            );
+        }
+    }
+
+    #[test]
+    fn select_treasure_cell_excludes_cells_adjacent_to_cliff() {
+        let mut sea = clear_disc(2);
+        let cliff_cell = Cell { q: 0, r: 0 };
+        sea.insert(cliff_cell, Terrain::Cliff);
+        let forbidden: BTreeSet<Cell> = std::iter::once(cliff_cell).chain(cliff_cell.neighbours()).collect();
+
+        let reserved = BTreeSet::new();
+        for seed in 0..100 {
+            let mut rng = StdRng::seed_from_u64(seed);
+            let cell = Chart::select_treasure_cell(&sea, &reserved, &mut rng)
+                .expect("outer ring cells should remain eligible");
+            assert!(
+                !forbidden.contains(&cell),
+                "selected cell {cell:?} must not be on or adjacent to a cliff"
+            );
+        }
+    }
+
+    #[test]
+    fn select_treasure_cell_allows_cells_adjacent_to_rock() {
+        let origin = Cell { q: 0, r: 0 };
+        let mut sea = BTreeMap::new();
+        sea.insert(origin, Terrain::Clear);
+        for neighbour in origin.neighbours() {
+            sea.insert(neighbour, Terrain::Rock);
+        }
+
+        let reserved = BTreeSet::new();
+        let mut rng = StdRng::seed_from_u64(42);
+        assert_eq!(Chart::select_treasure_cell(&sea, &reserved, &mut rng), Some(origin));
+    }
+
+    #[test]
+    fn select_treasure_cell_allows_non_corner_boundary_cells() {
+        let mut sea = clear_disc(4);
+        let reserved = reserved_corners_for_radius(4);
+        // (2, 2) lies on the outer boundary of a radius-4 disc and is not adjacent to any corner.
+        let boundary_cell = Cell { q: 2, r: 2 };
+        assert!(!reserved.contains(&boundary_cell));
+        assert!(boundary_cell.neighbours().iter().any(|n| !sea.contains_key(n)));
+
+        // Turn every other cell into rock so boundary_cell is the sole clear candidate.
+        for (&cell, terrain) in &mut sea {
+            if cell != boundary_cell {
+                *terrain = Terrain::Rock;
+            }
+        }
+
+        let mut rng = StdRng::seed_from_u64(7);
+        assert_eq!(
+            Chart::select_treasure_cell(&sea, &reserved, &mut rng),
+            Some(boundary_cell)
+        );
+    }
+
+    #[test]
+    fn select_treasure_cell_returns_none_when_no_candidates_exist() {
+        let mut rng = StdRng::seed_from_u64(42);
+        let empty_reserved = BTreeSet::new();
+
+        // Empty sea.
+        let empty_sea: BTreeMap<Cell, Terrain> = BTreeMap::new();
+        assert_eq!(Chart::select_treasure_cell(&empty_sea, &empty_reserved, &mut rng), None);
+
+        // All clear cells are reserved.
+        let disc1 = clear_disc(1);
+        let all_reserved: BTreeSet<Cell> = disc1.keys().copied().collect();
+        assert_eq!(Chart::select_treasure_cell(&disc1, &all_reserved, &mut rng), None);
+
+        // Every clear cell is adjacent to an island.
+        let mut island_adjacent = clear_disc(1);
+        island_adjacent.insert(Cell { q: 0, r: 0 }, Terrain::Island(IslandId(0)));
+        assert_eq!(
+            Chart::select_treasure_cell(&island_adjacent, &empty_reserved, &mut rng),
+            None
+        );
+
+        // Every clear cell is adjacent to a cliff.
+        let mut cliff_adjacent = clear_disc(1);
+        cliff_adjacent.insert(Cell { q: 0, r: 0 }, Terrain::Cliff);
+        assert_eq!(
+            Chart::select_treasure_cell(&cliff_adjacent, &empty_reserved, &mut rng),
+            None
+        );
+
+        // Only rock cells exist (no clear water).
+        let rocks_only: BTreeMap<Cell, Terrain> = clear_disc(1).into_keys().map(|c| (c, Terrain::Rock)).collect();
+        assert_eq!(
+            Chart::select_treasure_cell(&rocks_only, &empty_reserved, &mut rng),
+            None
+        );
+    }
+
+    #[test]
+    fn select_treasure_cell_is_deterministic_for_same_rng_seed() {
+        let sea = clear_disc(4);
+        let reserved = reserved_corners_for_radius(4);
+
+        for seed in [0, 1, 42, 999_999, u64::MAX] {
+            let mut rng_a = StdRng::seed_from_u64(seed);
+            let mut rng_b = StdRng::seed_from_u64(seed);
+            assert_eq!(
+                Chart::select_treasure_cell(&sea, &reserved, &mut rng_a),
+                Chart::select_treasure_cell(&sea, &reserved, &mut rng_b)
+            );
+        }
+    }
+
+    #[test]
+    fn generate_places_treasure_satisfying_all_invariants() {
+        let param_sets = [
+            Params::default(),
+            Params::default()
+                .with_archipelago_radius(3)
+                .with_vision_range(2)
+                .with_bombard_range(1)
+                .with_island_count(1)
+                .with_cliff_count(0)
+                .with_rock_count(2),
+            Params::default()
+                .with_archipelago_radius(5)
+                .with_vision_range(3)
+                .with_bombard_range(2)
+                .with_island_count(4)
+                .with_cliff_count(5)
+                .with_rock_count(8),
+        ];
+
+        for params in &param_sets {
+            for seed in 0..10 {
+                let chart =
+                    Chart::generate(seed, params).expect("expected Chart::generate to succeed for valid params");
+                let treasure = chart.treasure_cell;
+                let map = chart.map();
+
+                assert_eq!(
+                    map.terrain(treasure),
+                    Some(Terrain::Clear),
+                    "treasure {treasure:?} must be on clear water (seed {seed})"
+                );
+
+                let reserved: BTreeSet<Cell> = map
+                    .corners()
+                    .into_iter()
+                    .flat_map(|corner| std::iter::once(corner).chain(corner.neighbours()))
+                    .collect();
+                assert!(
+                    !reserved.contains(&treasure),
+                    "treasure {treasure:?} must not be on or adjacent to a corner (seed {seed})"
+                );
+
+                for neighbour in treasure.neighbours() {
+                    assert!(
+                        !map.is_land(neighbour),
+                        "treasure {treasure:?} must not be adjacent to land at {neighbour:?} (seed {seed})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn generate_treasure_selection_is_deterministic() {
+        let params = Params::default();
+        for seed in [0, 1, 42, 123_456] {
+            let first = Chart::generate(seed, &params).expect("first generation should succeed");
+            let second = Chart::generate(seed, &params).expect("second generation should succeed");
+            assert_eq!(first.treasure_cell, second.treasure_cell);
+        }
     }
 }
