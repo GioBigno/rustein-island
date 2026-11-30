@@ -59,13 +59,36 @@ struct GeneratedWorld {
 }
 
 impl Chart {
-    fn derive_seeds(game_seed: Seed) -> (Seed, Seed) {
-        let mut rng = StdRng::seed_from_u64(game_seed);
+    /// Generates a new [`Chart`] deterministically from a game `seed` and `params`.
+    ///
+    /// Given the same `seed` and `params`, this function always produces the same
+    /// map and weather seed. It derives two independent
+    /// seeds so that [`Chart::weather_seed`] reveals nothing about map generation.
+    ///
+    /// # Errors
+    ///
+    /// Returns:
+    /// - [`GenError::InvalidParams`] if `params` violates any game or geometric invariant.
+    /// - [`GenError::ExhaustedAttempts`] if a valid Archipelago cannot be constructed
+    ///   within `MAX_GENERATION_ATTEMPTS` attempts.
+    pub fn generate(seed: Seed, params: &Params) -> Result<Self, GenError> {
+        Self::validate_params(params)?;
 
-        let map_seed = rng.next_u64();
-        let weather_seed = rng.next_u64();
+        let (map_seed, weather_seed) = Self::derive_seeds(seed);
+        let reserved_corners = Self::reserved_corners_for_radius(params.archipelago_radius);
 
-        (map_seed, weather_seed)
+        for attempt in 0..MAX_GENERATION_ATTEMPTS {
+            let attempt_seed = map_seed.wrapping_add(u64::from(attempt));
+            if let Some(world) = Self::generate_attempt(attempt_seed, params, &reserved_corners) {
+                return Ok(Chart {
+                    weather_seed,
+                    map: world.map,
+                    treasure_cell: world.treasure,
+                });
+            }
+        }
+
+        Err(GenError::ExhaustedAttempts)
     }
 
     /// Returns the deterministic weather [`Seed`] for this game.
@@ -84,6 +107,15 @@ impl Chart {
     #[must_use]
     pub fn map(&self) -> &impl Map {
         &self.map
+    }
+
+    fn derive_seeds(game_seed: Seed) -> (Seed, Seed) {
+        let mut rng = StdRng::seed_from_u64(game_seed);
+
+        let map_seed = rng.next_u64();
+        let weather_seed = rng.next_u64();
+
+        (map_seed, weather_seed)
     }
 
     fn validate_params(params: &Params) -> Result<(), GenError> {
@@ -167,14 +199,14 @@ impl Chart {
 
     fn select_treasure_cell(
         sea: &BTreeMap<Cell, Terrain>,
-        reserved_corners: &BTreeSet<Cell>,
+        reserved: &BTreeSet<Cell>,
         rng: &mut impl RngExt,
     ) -> Option<Cell> {
         let availables: Vec<Cell> = sea
             .iter()
             .filter(|&(cell, terrain)| {
                 *terrain == Terrain::Clear
-                    && !reserved_corners.contains(cell)
+                    && !reserved.contains(cell)
                     && cell
                         .neighbours()
                         .iter()
@@ -190,57 +222,8 @@ impl Chart {
         Some(availables[rng.random_range(0..availables.len())])
     }
 
-    /// Generates a new [`Chart`] deterministically from a game `seed` and `params`.
-    ///
-    /// Given the same `seed` and `params`, this function always produces the same
-    /// map and weather seed. It derives two independent
-    /// seeds so that [`Chart::weather_seed`] reveals nothing about map generation.
-    ///
-    /// # Errors
-    ///
-    /// Returns:
-    /// - [`GenError::InvalidParams`] if `params` violates any game or geometric invariant.
-    /// - [`GenError::ExhaustedAttempts`] if a valid Archipelago cannot be constructed
-    ///   within `MAX_GENERATION_ATTEMPTS` attempts.
-    ///
-    /// # Panics
-    ///
-    /// Currently panics via `todo!()` while map/treasure/clue finalization is still
-    /// work in progress.
-    pub fn generate(seed: Seed, params: &Params) -> Result<Self, GenError> {
-        Self::validate_params(params)?;
-
-        let (map_seed, weather_seed) = Self::derive_seeds(seed);
-        let world = Self::generate_attempt(map_seed, params, MAX_GENERATION_ATTEMPTS)?;
-
-        let chart = Chart {
-            weather_seed,
-            map: world.map,
-            treasure_cell: world.treasure,
-        };
-
-        Ok(chart)
-    }
-
-    fn generate_attempt(seed: Seed, params: &Params, remaining_attempts: u8) -> Result<GeneratedWorld, GenError> {
-        if remaining_attempts == 0 {
-            return Err(GenError::ExhaustedAttempts);
-        }
-
-        let mut rng = StdRng::seed_from_u64(seed);
-
-        let origin = Cell { q: 0, r: 0 };
-        let mut sea: BTreeMap<Cell, Terrain> = origin
-            .disc(params.archipelago_radius)
-            .map(|cell| (cell, Terrain::Clear))
-            .collect();
-
-        //Cells that have to remain empty
-        let mut reserved_corners: BTreeSet<Cell> = BTreeSet::new();
-
-        //Insert the six vertices and their neighbours
-
-        let r = params.archipelago_radius.cast_signed();
+    fn reserved_corners_for_radius(radius: u32) -> BTreeSet<Cell> {
+        let r = radius.cast_signed();
         let corners = [
             Cell { q: r, r: 0 },
             Cell { q: r, r: -r },
@@ -249,23 +232,59 @@ impl Chart {
             Cell { q: -r, r },
             Cell { q: 0, r },
         ];
-
+        let mut reserved = BTreeSet::new();
         for corner in corners {
-            reserved_corners.insert(corner);
+            reserved.insert(corner);
             for neighbour in corner.neighbours() {
-                //neighbour could be outside of the map but it is not a problem
-                reserved_corners.insert(neighbour);
+                reserved.insert(neighbour);
             }
         }
+        reserved
+    }
 
+    fn generate_attempt(seed: Seed, params: &Params, reserved_corners: &BTreeSet<Cell>) -> Option<GeneratedWorld> {
+        let mut rng = StdRng::seed_from_u64(seed);
+        let mut sea: BTreeMap<Cell, Terrain> = (Cell { q: 0, r: 0 })
+            .disc(params.archipelago_radius)
+            .map(|cell| (cell, Terrain::Clear))
+            .collect();
         let mut reserved = reserved_corners.clone();
 
-        //Insert islands
-        for i in 0..params.island_count {
-            let availables: Vec<Cell> = sea.keys().copied().filter(|c| !reserved.contains(c)).collect();
+        if !Self::insert_islands(&mut sea, &mut reserved, params.island_count, &mut rng) {
+            return None;
+        }
+        if !Self::insert_terrain(&mut sea, &reserved, params.cliff_count, Terrain::Cliff, &mut rng) {
+            return None;
+        }
+        if !Self::insert_terrain(&mut sea, reserved_corners, params.rock_count, Terrain::Rock, &mut rng) {
+            return None;
+        }
+        if !Self::is_clear_water_connected(&sea) {
+            return None;
+        }
+
+        let treasure = Self::select_treasure_cell(&sea, reserved_corners, &mut rng)?;
+        let map = DefaultMap::try_new(params.archipelago_radius, sea).ok()?;
+
+        Some(GeneratedWorld { map, treasure })
+    }
+
+    fn insert_islands(
+        sea: &mut BTreeMap<Cell, Terrain>,
+        reserved: &mut BTreeSet<Cell>,
+        island_count: u8,
+        rng: &mut StdRng,
+    ) -> bool {
+        for i in 0..island_count {
+            let availables: Vec<Cell> = sea
+                .iter()
+                .filter_map(|(&cell, &terrain)| {
+                    (terrain == Terrain::Clear && !reserved.contains(&cell)).then_some(cell)
+                })
+                .collect();
 
             if availables.is_empty() {
-                return Chart::generate_attempt(seed.wrapping_add(1), params, remaining_attempts - 1);
+                return false;
             }
 
             let start_cell = availables[rng.random_range(0..availables.len())];
@@ -296,57 +315,41 @@ impl Chart {
                 footprint.push(next);
             }
 
-            for c in footprint {
-                reserved.insert(c);
-                for neighbour in c.neighbours() {
-                    //neighbour could be outside of the map but it is not a problem
+            for cell in footprint {
+                reserved.insert(cell);
+                for neighbour in cell.neighbours() {
                     reserved.insert(neighbour);
                 }
             }
         }
 
-        //Insert cliffs
-        let mut availables: Vec<Cell> = sea.keys().copied().filter(|c| !reserved.contains(c)).collect();
-        if availables.len() < usize::from(params.cliff_count) {
-            return Chart::generate_attempt(seed.wrapping_add(1), params, remaining_attempts - 1);
-        }
+        true
+    }
 
-        availables.shuffle(&mut rng);
-        for cell in availables.into_iter().take(usize::from(params.cliff_count)) {
-            sea.insert(cell, Terrain::Cliff);
-        }
-
-        //Insert rocks
+    fn insert_terrain(
+        sea: &mut BTreeMap<Cell, Terrain>,
+        reserved: &BTreeSet<Cell>,
+        count: u16,
+        terrain: Terrain,
+        rng: &mut StdRng,
+    ) -> bool {
         let mut availables: Vec<Cell> = sea
             .iter()
-            .filter(|&(cell, terrain)| *terrain == Terrain::Clear && !reserved_corners.contains(cell))
-            .map(|(&cell, _)| cell)
+            .filter_map(|(&cell, &cell_terrain)| {
+                (cell_terrain == Terrain::Clear && !reserved.contains(&cell)).then_some(cell)
+            })
             .collect();
 
-        if availables.len() < usize::from(params.rock_count) {
-            return Chart::generate_attempt(seed.wrapping_add(1), params, remaining_attempts - 1);
+        if availables.len() < usize::from(count) {
+            return false;
         }
 
-        availables.shuffle(&mut rng);
-        for cell in availables.into_iter().take(usize::from(params.rock_count)) {
-            sea.insert(cell, Terrain::Rock);
+        availables.shuffle(rng);
+        for cell in availables.into_iter().take(usize::from(count)) {
+            sea.insert(cell, terrain);
         }
 
-        //Check water connectivity
-        if !Self::is_clear_water_connected(&sea) {
-            return Chart::generate_attempt(seed.wrapping_add(1), params, remaining_attempts - 1);
-        }
-
-        //Pick a clear water cell for treasure
-        let Some(treasure) = Self::select_treasure_cell(&sea, &reserved_corners, &mut rng) else {
-            return Chart::generate_attempt(seed.wrapping_add(1), params, remaining_attempts - 1);
-        };
-
-        let Ok(map) = DefaultMap::try_new(params.archipelago_radius, sea.clone()) else {
-            return Chart::generate_attempt(seed.wrapping_add(1), params, remaining_attempts - 1);
-        };
-
-        Ok(GeneratedWorld { map, treasure })
+        true
     }
 }
 
@@ -665,26 +668,6 @@ mod tests {
         assert!(Chart::is_clear_water_connected(&sea));
     }
 
-    fn reserved_corners_for_radius(radius: u32) -> BTreeSet<Cell> {
-        let r = radius.cast_signed();
-        let corners = [
-            Cell { q: r, r: 0 },
-            Cell { q: r, r: -r },
-            Cell { q: 0, r: -r },
-            Cell { q: -r, r: 0 },
-            Cell { q: -r, r },
-            Cell { q: 0, r },
-        ];
-        let mut reserved = BTreeSet::new();
-        for corner in corners {
-            reserved.insert(corner);
-            for neighbour in corner.neighbours() {
-                reserved.insert(neighbour);
-            }
-        }
-        reserved
-    }
-
     #[test]
     fn select_treasure_cell_picks_only_clear_water() {
         let target = Cell { q: 3, r: 0 };
@@ -704,7 +687,7 @@ mod tests {
     #[test]
     fn select_treasure_cell_excludes_reserved_corners_and_their_neighbours() {
         let sea = clear_disc(3);
-        let reserved = reserved_corners_for_radius(3);
+        let reserved = Chart::reserved_corners_for_radius(3);
 
         for seed in 0..100 {
             let mut rng = StdRng::seed_from_u64(seed);
@@ -773,7 +756,7 @@ mod tests {
     #[test]
     fn select_treasure_cell_allows_non_corner_boundary_cells() {
         let mut sea = clear_disc(4);
-        let reserved = reserved_corners_for_radius(4);
+        let reserved = Chart::reserved_corners_for_radius(4);
         // (2, 2) lies on the outer boundary of a radius-4 disc and is not adjacent to any corner.
         let boundary_cell = Cell { q: 2, r: 2 };
         assert!(!reserved.contains(&boundary_cell));
@@ -834,7 +817,7 @@ mod tests {
     #[test]
     fn select_treasure_cell_is_deterministic_for_same_rng_seed() {
         let sea = clear_disc(4);
-        let reserved = reserved_corners_for_radius(4);
+        let reserved = Chart::reserved_corners_for_radius(4);
 
         for seed in [0, 1, 42, 999_999, u64::MAX] {
             let mut rng_a = StdRng::seed_from_u64(seed);
@@ -906,6 +889,390 @@ mod tests {
             let first = Chart::generate(seed, &params).expect("first generation should succeed");
             let second = Chart::generate(seed, &params).expect("second generation should succeed");
             assert_eq!(first.treasure_cell, second.treasure_cell);
+        }
+    }
+
+    fn is_connected_subset(cells: &BTreeSet<Cell>) -> bool {
+        let Some(&start) = cells.iter().next() else {
+            return false;
+        };
+
+        let mut visited = BTreeSet::new();
+        let mut queue = VecDeque::new();
+        visited.insert(start);
+        queue.push_back(start);
+
+        while let Some(curr) = queue.pop_front() {
+            for neighbour in curr.neighbours() {
+                if cells.contains(&neighbour) && visited.insert(neighbour) {
+                    queue.push_back(neighbour);
+                }
+            }
+        }
+
+        visited.len() == cells.len()
+    }
+
+    #[test]
+    fn insert_islands_zero_count_is_noop() {
+        let mut rng = StdRng::seed_from_u64(42);
+
+        let mut empty_sea = BTreeMap::new();
+        let mut empty_reserved = BTreeSet::new();
+        assert!(Chart::insert_islands(&mut empty_sea, &mut empty_reserved, 0, &mut rng));
+        assert!(empty_sea.is_empty());
+        assert!(empty_reserved.is_empty());
+
+        let mut sea = clear_disc(3);
+        let original_sea = sea.clone();
+        let mut reserved: BTreeSet<Cell> = sea.keys().copied().collect();
+        let original_reserved = reserved.clone();
+        assert!(Chart::insert_islands(&mut sea, &mut reserved, 0, &mut rng));
+        assert_eq!(sea, original_sea);
+        assert_eq!(reserved, original_reserved);
+    }
+
+    #[test]
+    fn insert_islands_places_exact_connected_islands_within_size_bounds() {
+        let island_count: u8 = 4;
+
+        for seed in 0..30 {
+            let mut sea = clear_disc(5);
+            let mut reserved = Chart::reserved_corners_for_radius(5);
+            let mut rng = StdRng::seed_from_u64(seed);
+
+            assert!(
+                Chart::insert_islands(&mut sea, &mut reserved, island_count, &mut rng),
+                "expected 4 islands to fit in radius-5 disc (seed {seed})"
+            );
+
+            let mut islands: BTreeMap<IslandId, BTreeSet<Cell>> = BTreeMap::new();
+            for (&cell, &terrain) in &sea {
+                if let Terrain::Island(id) = terrain {
+                    islands.entry(id).or_default().insert(cell);
+                }
+            }
+
+            assert_eq!(islands.len(), usize::from(island_count));
+            for i in 0..island_count {
+                let id = IslandId(i);
+                let cells = islands
+                    .get(&id)
+                    .unwrap_or_else(|| panic!("missing island {id:?} (seed {seed})"));
+                assert!(
+                    (usize::from(MIN_ISLAND_SIZE)..=usize::from(MAX_ISLAND_SIZE)).contains(&cells.len()),
+                    "island {id:?} size {} out of bounds (seed {seed})",
+                    cells.len()
+                );
+                assert!(
+                    is_connected_subset(cells),
+                    "island {id:?} cells {cells:?} must be connected (seed {seed})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn insert_islands_keeps_islands_non_adjacent_and_updates_reserved() {
+        let initial_reserved = Chart::reserved_corners_for_radius(5);
+
+        for seed in 0..30 {
+            let mut sea = clear_disc(5);
+            let mut reserved = initial_reserved.clone();
+            let mut rng = StdRng::seed_from_u64(seed);
+
+            assert!(Chart::insert_islands(&mut sea, &mut reserved, 4, &mut rng));
+
+            // All initial reserved entries must remain present.
+            assert!(initial_reserved.is_subset(&reserved));
+
+            for (&cell, &terrain) in &sea {
+                let Terrain::Island(id) = terrain else {
+                    continue;
+                };
+                assert!(
+                    reserved.contains(&cell),
+                    "island cell {cell:?} must be added to reserved (seed {seed})"
+                );
+                for neighbour in cell.neighbours() {
+                    assert!(
+                        reserved.contains(&neighbour),
+                        "island neighbour {neighbour:?} must be added to reserved (seed {seed})"
+                    );
+                    if let Some(Terrain::Island(other_id)) = sea.get(&neighbour) {
+                        assert_eq!(
+                            *other_id, id,
+                            "distinct islands {id:?} and {other_id:?} must not be adjacent (seed {seed})"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn insert_islands_respects_reserved_and_existing_non_clear_terrain() {
+        let pre_island = Cell { q: 0, r: 0 };
+        let pre_cliff = Cell { q: 1, r: 0 };
+        let pre_rock = Cell { q: -1, r: 0 };
+        let initial_reserved = Chart::reserved_corners_for_radius(4);
+
+        for seed in 0..30 {
+            let mut sea = clear_disc(4);
+            sea.insert(pre_island, Terrain::Island(IslandId(99)));
+            sea.insert(pre_cliff, Terrain::Cliff);
+            sea.insert(pre_rock, Terrain::Rock);
+
+            let mut reserved = initial_reserved.clone();
+            let mut rng = StdRng::seed_from_u64(seed);
+
+            assert!(Chart::insert_islands(&mut sea, &mut reserved, 2, &mut rng));
+
+            assert_eq!(sea.get(&pre_island), Some(&Terrain::Island(IslandId(99))));
+            assert_eq!(sea.get(&pre_cliff), Some(&Terrain::Cliff));
+            assert_eq!(sea.get(&pre_rock), Some(&Terrain::Rock));
+
+            for &cell in &initial_reserved {
+                if let Some(&terrain) = sea.get(&cell) {
+                    assert_eq!(
+                        terrain,
+                        Terrain::Clear,
+                        "reserved cell {cell:?} must not be overwritten (seed {seed})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn insert_islands_truncates_growth_when_pocket_is_constrained() {
+        // Single isolated clear cell surrounded by rocks.
+        let origin = Cell { q: 0, r: 0 };
+        for seed in 0..30 {
+            let mut sea = clear_disc(1);
+            for neighbour in origin.neighbours() {
+                sea.insert(neighbour, Terrain::Rock);
+            }
+            let mut reserved = BTreeSet::new();
+            let mut rng = StdRng::seed_from_u64(seed);
+
+            assert!(Chart::insert_islands(&mut sea, &mut reserved, 1, &mut rng));
+            assert_eq!(sea.get(&origin), Some(&Terrain::Island(IslandId(0))));
+            for neighbour in origin.neighbours() {
+                assert_eq!(sea.get(&neighbour), Some(&Terrain::Rock));
+            }
+        }
+
+        // Two-cell clear pocket with every other cell reserved.
+        let pocket_a = Cell { q: 0, r: 0 };
+        let pocket_b = Cell { q: 1, r: 0 };
+        for seed in 0..30 {
+            let mut sea = clear_disc(2);
+            let mut reserved: BTreeSet<Cell> = sea
+                .keys()
+                .copied()
+                .filter(|&c| c != pocket_a && c != pocket_b)
+                .collect();
+            let mut rng = StdRng::seed_from_u64(seed);
+
+            assert!(Chart::insert_islands(&mut sea, &mut reserved, 1, &mut rng));
+
+            let island_cells: Vec<Cell> = sea
+                .iter()
+                .filter_map(|(&cell, &terrain)| (terrain == Terrain::Island(IslandId(0))).then_some(cell))
+                .collect();
+            assert!((1..=2).contains(&island_cells.len()));
+            assert!(island_cells.iter().all(|&c| c == pocket_a || c == pocket_b));
+        }
+    }
+
+    #[test]
+    fn insert_islands_returns_false_when_no_unreserved_clear_cells_available() {
+        let mut rng = StdRng::seed_from_u64(42);
+
+        // Empty sea.
+        let mut empty_sea = BTreeMap::new();
+        let mut empty_reserved = BTreeSet::new();
+        assert!(!Chart::insert_islands(&mut empty_sea, &mut empty_reserved, 1, &mut rng));
+
+        // All clear cells are reserved.
+        let mut reserved_sea = clear_disc(2);
+        let mut all_reserved: BTreeSet<Cell> = reserved_sea.keys().copied().collect();
+        assert!(!Chart::insert_islands(
+            &mut reserved_sea,
+            &mut all_reserved,
+            1,
+            &mut rng
+        ));
+
+        // No clear cells exist.
+        let mut rocks_only: BTreeMap<Cell, Terrain> = clear_disc(1).into_keys().map(|c| (c, Terrain::Rock)).collect();
+        let mut none_reserved = BTreeSet::new();
+        assert!(!Chart::insert_islands(&mut rocks_only, &mut none_reserved, 1, &mut rng));
+
+        // Asking for 2 islands when only 1 isolated clear cell exists.
+        let mut one_cell = BTreeMap::new();
+        one_cell.insert(Cell { q: 0, r: 0 }, Terrain::Clear);
+        let mut one_reserved = BTreeSet::new();
+        assert!(!Chart::insert_islands(&mut one_cell, &mut one_reserved, 2, &mut rng));
+
+        // 10 non-adjacent islands cannot fit into the 13 unreserved cells of a radius-3 disc.
+        let mut radius3 = clear_disc(3);
+        let mut corners = Chart::reserved_corners_for_radius(3);
+        assert!(!Chart::insert_islands(&mut radius3, &mut corners, 10, &mut rng));
+    }
+
+    #[test]
+    fn insert_islands_is_deterministic_for_same_rng_seed() {
+        for seed in [0, 1, 42, 999_999, u64::MAX] {
+            let mut sea_a = clear_disc(5);
+            let mut reserved_a = Chart::reserved_corners_for_radius(5);
+            let mut rng_a = StdRng::seed_from_u64(seed);
+            let ok_a = Chart::insert_islands(&mut sea_a, &mut reserved_a, 4, &mut rng_a);
+
+            let mut sea_b = clear_disc(5);
+            let mut reserved_b = Chart::reserved_corners_for_radius(5);
+            let mut rng_b = StdRng::seed_from_u64(seed);
+            let ok_b = Chart::insert_islands(&mut sea_b, &mut reserved_b, 4, &mut rng_b);
+
+            assert_eq!(ok_a, ok_b);
+            assert_eq!(sea_a, sea_b);
+            assert_eq!(reserved_a, reserved_b);
+        }
+    }
+
+    #[test]
+    fn insert_terrain_zero_count_is_noop() {
+        let mut rng = StdRng::seed_from_u64(42);
+
+        let mut empty_sea = BTreeMap::new();
+        let empty_reserved = BTreeSet::new();
+        assert!(Chart::insert_terrain(
+            &mut empty_sea,
+            &empty_reserved,
+            0,
+            Terrain::Cliff,
+            &mut rng
+        ));
+        assert!(empty_sea.is_empty());
+
+        let mut sea = clear_disc(2);
+        let original_sea = sea.clone();
+        let all_reserved: BTreeSet<Cell> = sea.keys().copied().collect();
+        assert!(Chart::insert_terrain(
+            &mut sea,
+            &all_reserved,
+            0,
+            Terrain::Rock,
+            &mut rng
+        ));
+        assert_eq!(sea, original_sea);
+    }
+
+    #[test]
+    fn insert_terrain_places_exact_count_of_requested_terrain() {
+        for terrain in [Terrain::Cliff, Terrain::Rock] {
+            let mut sea = clear_disc(3);
+            let reserved = Chart::reserved_corners_for_radius(3);
+            let mut rng = StdRng::seed_from_u64(42);
+
+            // Radius-3 disc has 37 cells and 24 reserved corner cells -> 13 unreserved cells.
+            assert!(Chart::insert_terrain(&mut sea, &reserved, 5, terrain, &mut rng));
+            let placed = sea.values().filter(|&&t| t == terrain).count();
+            let clear = sea.values().filter(|&&t| t == Terrain::Clear).count();
+            assert_eq!(placed, 5);
+            assert_eq!(clear, 37 - 5);
+
+            // Filling the remaining 8 unreserved cells exactly succeeds.
+            assert!(Chart::insert_terrain(&mut sea, &reserved, 8, terrain, &mut rng));
+            let total_placed = sea.values().filter(|&&t| t == terrain).count();
+            assert_eq!(total_placed, 13);
+        }
+    }
+
+    #[test]
+    fn insert_terrain_respects_reserved_and_preserves_existing_terrain() {
+        let pre_island = Cell { q: 0, r: 0 };
+        let pre_cliff = Cell { q: 1, r: 0 };
+        let pre_rock = Cell { q: -1, r: 0 };
+        let reserved = Chart::reserved_corners_for_radius(3);
+
+        for terrain in [Terrain::Cliff, Terrain::Rock] {
+            for seed in 0..20 {
+                let mut sea = clear_disc(3);
+                sea.insert(pre_island, Terrain::Island(IslandId(0)));
+                sea.insert(pre_cliff, Terrain::Cliff);
+                sea.insert(pre_rock, Terrain::Rock);
+
+                let mut rng = StdRng::seed_from_u64(seed);
+                // 13 unreserved cells minus 3 already occupied = 10 available clear cells.
+                assert!(Chart::insert_terrain(&mut sea, &reserved, 10, terrain, &mut rng));
+
+                assert_eq!(sea.get(&pre_island), Some(&Terrain::Island(IslandId(0))));
+                assert_eq!(sea.get(&pre_cliff), Some(&Terrain::Cliff));
+                assert_eq!(sea.get(&pre_rock), Some(&Terrain::Rock));
+
+                for &cell in &reserved {
+                    if let Some(&cell_terrain) = sea.get(&cell) {
+                        assert_eq!(
+                            cell_terrain,
+                            Terrain::Clear,
+                            "reserved cell {cell:?} must remain clear (seed {seed})"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn insert_terrain_returns_false_and_leaves_sea_unchanged_when_insufficient_space() {
+        let mut rng = StdRng::seed_from_u64(42);
+
+        // Empty sea.
+        let mut empty_sea = BTreeMap::new();
+        let empty_reserved = BTreeSet::new();
+        assert!(!Chart::insert_terrain(
+            &mut empty_sea,
+            &empty_reserved,
+            1,
+            Terrain::Cliff,
+            &mut rng
+        ));
+        assert!(empty_sea.is_empty());
+
+        // Off-by-one over exact unreserved capacity (13 unreserved cells in radius-3 disc).
+        let mut sea = clear_disc(3);
+        let original_sea = sea.clone();
+        let reserved = Chart::reserved_corners_for_radius(3);
+        assert!(!Chart::insert_terrain(&mut sea, &reserved, 14, Terrain::Rock, &mut rng));
+        assert_eq!(sea, original_sea);
+
+        // Existing non-clear cells reduce available capacity.
+        sea.insert(Cell { q: 0, r: 0 }, Terrain::Island(IslandId(0)));
+        sea.insert(Cell { q: 1, r: 0 }, Terrain::Cliff);
+        let with_obstacles = sea.clone();
+        assert!(!Chart::insert_terrain(&mut sea, &reserved, 12, Terrain::Rock, &mut rng));
+        assert_eq!(sea, with_obstacles);
+    }
+
+    #[test]
+    fn insert_terrain_is_deterministic_for_same_rng_seed() {
+        let reserved = Chart::reserved_corners_for_radius(4);
+
+        for terrain in [Terrain::Cliff, Terrain::Rock] {
+            for seed in [0, 1, 42, 999_999, u64::MAX] {
+                let mut sea_a = clear_disc(4);
+                let mut rng_a = StdRng::seed_from_u64(seed);
+                let ok_a = Chart::insert_terrain(&mut sea_a, &reserved, 10, terrain, &mut rng_a);
+
+                let mut sea_b = clear_disc(4);
+                let mut rng_b = StdRng::seed_from_u64(seed);
+                let ok_b = Chart::insert_terrain(&mut sea_b, &reserved, 10, terrain, &mut rng_b);
+
+                assert_eq!(ok_a, ok_b);
+                assert_eq!(sea_a, sea_b);
+            }
         }
     }
 }
