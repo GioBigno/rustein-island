@@ -2,10 +2,10 @@
 //! into the data the planner in [`crate::pathfinding`] understands, and
 //! answers "where do I move now?".
 
-use std::collections::BTreeSet;
+use crate::pathfinding::{Action, DIRECTIONS, PlanEnv, State, plan};
 use ap_2026_common_code::geometry::{Cell, Map, Terrain};
 use ap_2026_common_code::shared::{Round, Seed};
-use crate::pathfinding::{Action, DIRECTIONS, PlanEnv, State, plan};
+use std::collections::BTreeSet;
 
 /// How many rounds ahead [`next_step`] plans. A destination that needs more
 /// rounds is reported as [`NextStep::Unreachable`].
@@ -103,7 +103,7 @@ pub fn next_step(
 /// These are the neighbours of those cells that are water, rocks included.
 /// Neighbouring land, cliffs and cells outside the map are left out. The
 /// result is sorted, so iteration is deterministic.
-/// 
+///
 /// # Panics
 ///
 /// Panics if a cell coordinate overflows `i32`, as [`Cell::neighbour`] does.

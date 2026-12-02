@@ -47,8 +47,8 @@ pub struct PlanEnv<'a> {
     pub is_blocked: &'a dyn Fn(Cell) -> bool,
     /// Extra cost of entering a cell; `0` if it is not a rock.
     ///
-    /// Penalties must be small enough that the total cost of any path fits
-    /// in a `u32`; otherwise `plan` and `neighbors` panic on overflow.
+    /// Costs are added with saturation, so a huge penalty is safe: it just
+    /// makes the cell as unattractive as possible.
     pub rock_penalty: &'a dyn Fn(Cell) -> u32,
     /// `(cell, round)` pairs that another Ship will occupy. May be empty.
     pub reserved: &'a BTreeSet<(Cell, Round)>,
@@ -63,12 +63,13 @@ fn heuristic(from: Cell, goal: Cell) -> u32 {
 }
 
 /// Successors of a state as `(action, new state, cost)`, in a fixed order.
+/// `wind` is the wind of `s.round`.
 ///
 /// # Panics
 ///
 /// Panics if computing a neighbouring cell overflows `i32`
-/// (see [`Cell::neighbour`]), or if `1 + rock_penalty` overflows `u32`.
-fn neighbors(s: State, env: &PlanEnv) -> Vec<(Action, State, u32)> {
+/// (see [`Cell::neighbour`]).
+fn neighbors(s: State, wind: Direction, env: &PlanEnv) -> Vec<(Action, State, u32)> {
     // Stop if the round counter would overflow...
     let Some(next) = s.round.checked_add(1) else {
         return Vec::new();
@@ -79,8 +80,6 @@ fn neighbors(s: State, env: &PlanEnv) -> Vec<(Action, State, u32)> {
         return Vec::new();
     }
 
-    // The wind is the same for every move we try from this round.
-    let wind = wind_at(env.weather_seed, s.round);
     // At most 6 moves plus Hold, so allocate once.
     let mut out = Vec::with_capacity(7);
 
@@ -96,7 +95,7 @@ fn neighbors(s: State, env: &PlanEnv) -> Vec<(Action, State, u32)> {
             continue;
         }
         // Base cost of 1 per move, plus the rock penalty if any.
-        let cost = 1 + (env.rock_penalty)(cell);
+        let cost = 1u32.saturating_add((env.rock_penalty)(cell));
 
         out.push((Action::Move(d), State { cell, round: next }, cost));
     }
@@ -131,9 +130,7 @@ fn neighbors(s: State, env: &PlanEnv) -> Vec<(Action, State, u32)> {
 ///
 /// # Panics
 ///
-/// Panics if a cell coordinate overflows `i32`, or if the total cost of a
-/// path (one per move plus the rock penalties) overflows `u32`. Neither can
-/// happen if `env.rock_penalty` keeps costs small, as its docs require.
+/// Panics if a cell coordinate overflows `i32`.
 #[must_use]
 pub fn plan(start: State, goal: Cell, env: &PlanEnv) -> Option<Vec<Action>> {
     if start.cell == goal {
@@ -146,12 +143,7 @@ pub fn plan(start: State, goal: Cell, env: &PlanEnv) -> Option<Vec<Action>> {
 
     // A Ship moves at most one cell per round, so a state farther from the
     // goal than the rounds left can never get there.
-    let too_late = |state: State| {
-        state
-            .round
-            .saturating_add(Round::from(heuristic(state.cell, goal)))
-            > env.max_round
-    };
+    let too_late = |state: State| state.round.saturating_add(Round::from(heuristic(state.cell, goal))) > env.max_round;
     if too_late(start) {
         return None;
     }
@@ -163,13 +155,16 @@ pub fn plan(start: State, goal: Cell, env: &PlanEnv) -> Option<Vec<Action>> {
         if cell == goal {
             0
         } else {
-            heuristic(cell, goal) + goal_penalty
+            heuristic(cell, goal).saturating_add(goal_penalty)
         }
     };
 
     let mut open = BinaryHeap::new();
     let mut best: BTreeMap<State, u32> = BTreeMap::new();
     let mut parent: BTreeMap<State, (State, Action)> = BTreeMap::new();
+
+    // `wind_at` rebuilds a whole block on each call: ask once per round.
+    let mut winds: BTreeMap<Round, Direction> = BTreeMap::new();
 
     best.insert(start, 0);
     open.push(Reverse((estimate(start.cell), 0u32, start)));
@@ -182,15 +177,18 @@ pub fn plan(start: State, goal: Cell, env: &PlanEnv) -> Option<Vec<Action>> {
         if g > best[&state] {
             continue;
         }
-        for (action, next, cost) in neighbors(state, env) {
+        let wind = *winds
+            .entry(state.round)
+            .or_insert_with(|| wind_at(env.weather_seed, state.round));
+        for (action, next, cost) in neighbors(state, wind, env) {
             if too_late(next) {
                 continue;
             }
-            let new_g = g + cost;
+            let new_g = g.saturating_add(cost);
             if best.get(&next).is_none_or(|&b| new_g < b) {
                 best.insert(next, new_g);
                 parent.insert(next, (state, action));
-                open.push(Reverse((new_g + estimate(next.cell), new_g, next)));
+                open.push(Reverse((new_g.saturating_add(estimate(next.cell)), new_g, next)));
             }
         }
     }
@@ -209,7 +207,6 @@ fn reconstruct(parent: &BTreeMap<State, (State, Action)>, end: State) -> Vec<Act
     actions.reverse();
     actions
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -308,6 +305,11 @@ mod tests {
         DIRECTIONS.into_iter().filter(|d| d.relative_angle(wind) != 3).collect()
     }
 
+    /// `neighbors` under the wind of the state's own round.
+    fn successors(s: State, env: &PlanEnv) -> Vec<(Action, State, u32)> {
+        neighbors(s, wind_at(env.weather_seed, s.round), env)
+    }
+
     fn actions(successors: &[(Action, State, u32)]) -> Vec<Action> {
         successors.iter().map(|&(action, _, _)| action).collect()
     }
@@ -318,13 +320,13 @@ mod tests {
         let mut expected: Vec<Action> = sailable().into_iter().map(Action::Move).collect();
         expected.push(Action::Hold);
         assert_eq!(expected.len(), 6);
-        assert_eq!(actions(&neighbors(start(), &env(&reserved))), expected);
+        assert_eq!(actions(&successors(start(), &env(&reserved))), expected);
     }
 
     #[test]
     fn neighbors_moves_to_the_adjacent_cell_in_the_next_round() {
         let reserved = BTreeSet::new();
-        for (action, state, _) in neighbors(start(), &env(&reserved)) {
+        for (action, state, _) in successors(start(), &env(&reserved)) {
             let expected = match action {
                 Action::Move(d) => start().cell.neighbour(d),
                 Action::Hold => start().cell,
@@ -340,7 +342,7 @@ mod tests {
         let rocks = |_: Cell| 4;
         let mut env = env(&reserved);
         env.rock_penalty = &rocks;
-        for (action, _, cost) in neighbors(start(), &env) {
+        for (action, _, cost) in successors(start(), &env) {
             let expected = match action {
                 Action::Move(_) => 5,
                 Action::Hold => 1,
@@ -356,7 +358,7 @@ mod tests {
         let blocked = |c: Cell| c == start().cell.neighbour(blocked_direction);
         let mut env = env(&reserved);
         env.is_blocked = &blocked;
-        let found = actions(&neighbors(start(), &env));
+        let found = actions(&successors(start(), &env));
         assert!(!found.contains(&Action::Move(blocked_direction)));
         assert_eq!(found.len(), 5);
     }
@@ -369,7 +371,7 @@ mod tests {
             (start().cell.neighbour(taken), ROUND + 1),
             (start().cell.neighbour(later), ROUND + 2),
         ]);
-        let found = actions(&neighbors(start(), &env(&reserved)));
+        let found = actions(&successors(start(), &env(&reserved)));
         assert!(!found.contains(&Action::Move(taken)));
         assert!(found.contains(&Action::Move(later)));
     }
@@ -377,7 +379,7 @@ mod tests {
     #[test]
     fn neighbors_omits_hold_when_own_cell_is_reserved() {
         let reserved = BTreeSet::from([(start().cell, ROUND + 1)]);
-        let found = actions(&neighbors(start(), &env(&reserved)));
+        let found = actions(&successors(start(), &env(&reserved)));
         assert!(!found.contains(&Action::Hold));
         assert_eq!(found.len(), 5);
     }
@@ -387,9 +389,9 @@ mod tests {
         let reserved = BTreeSet::new();
         let mut env = env(&reserved);
         env.max_round = ROUND;
-        assert!(neighbors(start(), &env).is_empty());
+        assert!(successors(start(), &env).is_empty());
         env.max_round = ROUND + 1;
-        assert!(!neighbors(start(), &env).is_empty());
+        assert!(!successors(start(), &env).is_empty());
     }
 
     #[test]
@@ -401,7 +403,7 @@ mod tests {
             cell: cell(0, 0),
             round: Round::MAX,
         };
-        assert!(neighbors(last, &env).is_empty());
+        assert!(successors(last, &env).is_empty());
     }
 
     fn at(q: i32, r: i32, round: Round) -> State {
@@ -441,7 +443,7 @@ mod tests {
         for round in start().round..env.max_round {
             let mut following: BTreeMap<Cell, u32> = BTreeMap::new();
             for (&from, &cost) in &layer {
-                for (_, state, step) in neighbors(State { cell: from, round }, env) {
+                for (_, state, step) in successors(State { cell: from, round }, env) {
                     let known = following.entry(state.cell).or_insert(u32::MAX);
                     *known = (*known).min(cost + step);
                 }
@@ -603,5 +605,14 @@ mod tests {
         let env = env(&reserved);
         let goal = cell(3, -2);
         assert_eq!(plan(start(), goal, &env), plan(start(), goal, &env));
+    }
+
+    #[test]
+    fn plan_survives_a_huge_rock_penalty() {
+        let reserved = BTreeSet::new();
+        let huge = |_: Cell| u32::MAX;
+        let mut env = env(&reserved);
+        env.rock_penalty = &huge;
+        assert!(plan(start(), cell(3, 0), &env).is_some());
     }
 }
