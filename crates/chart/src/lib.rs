@@ -3,6 +3,7 @@
 
 use ap_2026_common_code::clues::{Axis, Bound, Clue};
 use ap_2026_common_code::geometry::{self, Cell, DefaultMap, Map, Terrain};
+use ap_2026_common_code::islandtrait::island::Island;
 use ap_2026_common_code::shared::{IslandId, Params, Seed};
 use rand::rngs::StdRng;
 use rand::seq::SliceRandom;
@@ -413,6 +414,30 @@ impl Chart {
                 }
             }
         }
+    }
+
+    fn collect_landmarks(map: &DefaultMap) -> Vec<Cell> {
+        let mut ret: Vec<Cell> = Vec::new();
+        let mut islands: BTreeMap<IslandId, Cell> = BTreeMap::new();
+
+        for cell in (Cell { q: 0, r: 0 }).disc(map.radius()) {
+            if let Some(t) = map.terrain(cell) {
+                match t {
+                    Terrain::Island(id) => {
+                        islands.entry(id).or_insert(cell);
+                    }
+                    Terrain::Cliff => {
+                        ret.push(cell);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        islands.iter().for_each(|(&id, &cell)| ret.push(cell));
+
+        map.corners().iter().for_each(|&c| ret.push(c));
+
+        ret
     }
 }
 
