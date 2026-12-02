@@ -33,16 +33,21 @@ pub enum NextStep {
 /// Ships move. The route minimises cost, not rounds: entering a rock costs
 /// `rock_cost` extra, so the Ship goes around it when that is cheaper.
 ///
-/// `rock_cost` is the damage taken per rock entered (half the initial hull
-/// strength, rounded up). `occupied` holds the cells other Ships are on;
-/// they are avoided for the next round only. Land, cliffs and cells outside
-/// the map are never entered, and the Ship never sails straight into the
-/// wind.
+/// `rock_cost` is how much the caller wants to avoid rocks, in rounds: a
+/// move costs 1, and entering a rock costs `rock_cost` more. It is not the
+/// hull damage of a rock: passing the damage (for example 2) makes the Ship
+/// cross a rock whenever that saves more than two rounds. With `0` rocks
+/// are treated as clear water. No value forbids rocks outright, so a
+/// caller whose Ship cannot survive one must check the returned cell.
+///
+/// `occupied` holds the cells other Ships are on; they are avoided for the
+/// next round only. Land, cliffs and cells outside the map are never
+/// entered, and the Ship never sails straight into the wind.
 ///
 /// Returns [`NextStep::Arrived`] if `from == to`, [`NextStep::Hold`] if the
 /// best route starts by waiting, and [`NextStep::Unreachable`] if `to`
 /// cannot be reached within [`HORIZON`] rounds (for example, because it is
-/// land).
+/// land) or if no action is allowed this round.
 ///
 /// # Panics
 ///
