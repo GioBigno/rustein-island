@@ -125,6 +125,7 @@ fn neighbors(s: State, env: &PlanEnv) -> Vec<(Action, State, u32)> {
 ///
 /// Panics if the total cost of a path overflows `u32`, and in the cases
 /// listed for [`neighbors`] (which `plan` calls).
+#[must_use]
 pub fn plan(start: State, goal: Cell, env: &PlanEnv) -> Option<Vec<Action>> {
     if start.cell == goal {
         return Some(Vec::new());
