@@ -1,7 +1,8 @@
 #![deny(unsafe_code)]
 #![deny(clippy::pedantic)]
 
-use ap_2026_common_code::geometry::{Cell, DefaultMap, Map, Terrain};
+use ap_2026_common_code::clues::{Axis, Bound, Clue};
+use ap_2026_common_code::geometry::{self, Cell, DefaultMap, Map, Terrain};
 use ap_2026_common_code::shared::{IslandId, Params, Seed};
 use rand::rngs::StdRng;
 use rand::seq::SliceRandom;
@@ -56,6 +57,13 @@ struct GeneratedWorld {
     map: DefaultMap,
     treasure: Cell,
     // clues: BTreeMap<IslandId, Clue>,
+}
+
+enum ClueKind {
+    Within,
+    Beyond,
+    HalfPlane,
+    Nearer,
 }
 
 impl Chart {
@@ -350,6 +358,61 @@ impl Chart {
         }
 
         true
+    }
+
+    fn generate_clue(kind: ClueKind, landmarks: &[Cell], treasure: Cell, rng: &mut StdRng) -> Option<Clue> {
+        match kind {
+            ClueKind::Within => {
+                if landmarks.is_empty() {
+                    return None;
+                }
+                let centre = landmarks[rng.random_range(0..landmarks.len())];
+                let radius = centre.distance(treasure).saturating_add(rng.random_range(0..3));
+                Some(Clue::Within { centre, radius })
+            }
+            ClueKind::Beyond => {
+                if landmarks.is_empty() {
+                    return None;
+                }
+                let centre = landmarks[rng.random_range(0..landmarks.len())];
+                let radius = centre
+                    .distance(treasure)
+                    .checked_sub(1)?
+                    .saturating_sub(rng.random_range(0..3));
+                Some(Clue::Beyond { centre, radius })
+            }
+            ClueKind::HalfPlane => {
+                let (axis, coord) = match rng.random_range(0u8..3) {
+                    0 => (Axis::Q, treasure.q),
+                    1 => (Axis::R, treasure.r),
+                    _ => (Axis::S, treasure.s()),
+                };
+
+                let bound = if rng.random_bool(0.5) {
+                    Bound::AtMost(coord.saturating_add(rng.random_range(0..3)))
+                } else {
+                    Bound::AtLeast(coord.saturating_sub(rng.random_range(0..3)))
+                };
+
+                Some(Clue::HalfPlane { axis, bound })
+            }
+            ClueKind::Nearer => {
+                if landmarks.len() < 2 {
+                    return None;
+                }
+
+                let (l1, l2) = (
+                    landmarks[rng.random_range(0..landmarks.len())],
+                    landmarks[rng.random_range(0..landmarks.len())],
+                );
+
+                match l1.distance(treasure).cmp(&l2.distance(treasure)) {
+                    std::cmp::Ordering::Less => Some(Clue::Nearer { a: l1, b: l2 }),
+                    std::cmp::Ordering::Greater => Some(Clue::Nearer { a: l2, b: l1 }),
+                    std::cmp::Ordering::Equal => None,
+                }
+            }
+        }
     }
 }
 
