@@ -433,9 +433,8 @@ impl Chart {
                 }
             }
         }
-        islands.iter().for_each(|(&id, &cell)| ret.push(cell));
-
-        map.corners().iter().for_each(|&c| ret.push(c));
+        ret.extend(islands.into_values());
+        ret.extend(map.corners());
 
         ret
     }
