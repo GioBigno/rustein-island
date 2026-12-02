@@ -3,10 +3,8 @@
 //! answers "where do I move now?".
 
 use std::collections::BTreeSet;
-
 use ap_2026_common_code::geometry::{Cell, Map, Terrain};
 use ap_2026_common_code::shared::{Round, Seed};
-
 use crate::pathfinding::{Action, DIRECTIONS, PlanEnv, State, plan};
 
 /// How many rounds ahead [`next_step`] plans. A destination that needs more
@@ -22,7 +20,8 @@ pub enum NextStep {
     Move(Cell),
     /// Stay put this round: the best plan starts by waiting.
     Hold,
-    /// No route reaches the destination within the planning horizon.
+    /// No route reaches the destination within the planning horizon, or no
+    /// action is allowed this round.
     Unreachable,
 }
 
@@ -104,6 +103,10 @@ pub fn next_step(
 /// These are the neighbours of those cells that are water, rocks included.
 /// Neighbouring land, cliffs and cells outside the map are left out. The
 /// result is sorted, so iteration is deterministic.
+/// 
+/// # Panics
+///
+/// Panics if a cell coordinate overflows `i32`, as [`Cell::neighbour`] does.
 #[must_use]
 pub fn anchorage_cells(map: &impl Map, island_cells: impl IntoIterator<Item = Cell>) -> BTreeSet<Cell> {
     island_cells
@@ -118,6 +121,10 @@ pub fn anchorage_cells(map: &impl Map, island_cells: impl IntoIterator<Item = Ce
 ///
 /// It is a lower bound on the real route length: it ignores the wind,
 /// rocks and other Ships.
+///
+/// # Panics
+///
+/// Panics if a cell coordinate overflows `i32`, as [`Cell::distance`] does.
 #[must_use]
 pub fn anchorage_distance(from: Cell, anchorages: &BTreeSet<Cell>) -> Option<u32> {
     anchorages.iter().map(|&anchorage| from.distance(anchorage)).min()

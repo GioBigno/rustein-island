@@ -1,3 +1,7 @@
+//! Wind-aware pathfinding: an A* search over `(cell, round)` states. A Ship
+//! never sails straight into the wind, never enters blocked cells or cells
+//! booked by another Ship, and pays an extra cost for entering rocks.
+
 use ap_2026_common_code::geometry::{Cell, Direction};
 use ap_2026_common_code::shared::{Round, Seed};
 use ap_2026_common_code::wind::wind_at;
@@ -44,7 +48,7 @@ pub struct PlanEnv<'a> {
     /// Extra cost of entering a cell; `0` if it is not a rock.
     ///
     /// Penalties must be small enough that the total cost of any path fits
-    /// in a `u32`; otherwise `plan` and `neighbors` panic on overflow
+    /// in a `u32`; otherwise `plan` and `neighbors` panic on overflow.
     pub rock_penalty: &'a dyn Fn(Cell) -> u32,
     /// `(cell, round)` pairs that another Ship will occupy. May be empty.
     pub reserved: &'a BTreeSet<(Cell, Round)>,
@@ -142,7 +146,12 @@ pub fn plan(start: State, goal: Cell, env: &PlanEnv) -> Option<Vec<Action>> {
 
     // A Ship moves at most one cell per round, so a state farther from the
     // goal than the rounds left can never get there.
-    let too_late = |state: State| state.round.saturating_add(Round::from(heuristic(state.cell, goal))) > env.max_round;
+    let too_late = |state: State| {
+        state
+            .round
+            .saturating_add(Round::from(heuristic(state.cell, goal)))
+            > env.max_round
+    };
     if too_late(start) {
         return None;
     }
@@ -187,6 +196,7 @@ pub fn plan(start: State, goal: Cell, env: &PlanEnv) -> Option<Vec<Action>> {
     }
     None
 }
+
 /// Walks the `parent` links back from `end` to the start and returns the
 /// actions in chronological order.
 fn reconstruct(parent: &BTreeMap<State, (State, Action)>, end: State) -> Vec<Action> {
@@ -199,6 +209,7 @@ fn reconstruct(parent: &BTreeMap<State, (State, Action)>, end: State) -> Vec<Act
     actions.reverse();
     actions
 }
+
 
 #[cfg(test)]
 mod tests {
