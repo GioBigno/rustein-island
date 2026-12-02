@@ -1,5 +1,4 @@
-use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
+use std::collections::BTreeSet;
 
 use ap_2026_common_code::geometry::{Cell, Direction};
 use ap_2026_common_code::shared::{Round, Seed};
@@ -57,6 +56,11 @@ fn heuristic(from: Cell, goal: Cell) -> u32 {
 }
 
 /// Successors of a state as `(action, new state, cost)`, in a fixed order.
+///
+/// # Panics
+///
+/// Panics if a neighbouring cell's coordinates overflow `i32`, or if the
+/// cost of a move overflows `u32`. Neither can happen on a valid map.
 fn neighbors(s: State, env: &PlanEnv) -> Vec<(Action, State, u32)> {
     // Stop if the round counter would overflow...
     let Some(next) = s.round.checked_add(1) else {
@@ -87,14 +91,7 @@ fn neighbors(s: State, env: &PlanEnv) -> Vec<(Action, State, u32)> {
         // Base cost of 1 per move, plus the rock penalty if any.
         let cost = 1 + (env.rock_penalty)(cell);
 
-        out.push((
-            Action::Move(d),
-            State {
-                cell: s.cell,
-                round: next,
-            },
-            1,
-        ));
+        out.push((Action::Move(d), State { cell, round: next }, cost));
     }
 
     // Staying put is always possible, unless our own cell is reserved.
@@ -110,26 +107,6 @@ fn neighbors(s: State, env: &PlanEnv) -> Vec<(Action, State, u32)> {
     }
 
     out
-}
-
-/// A* over `(cell, round)`.
-///
-/// Returns the actions to perform, one per round starting at
-/// `start.round`. The plan is empty if `start.cell == goal`. Returns
-/// `None` if the goal cannot be reached by `env.max_round`.
-pub fn plan(start: State, goal: Cell, env: &PlanEnv) -> Option<Vec<Action>> {
-    let mut open = BinaryHeap::new(); // Reverse((f, g, round, cell, action))
-    let mut best: BTreeMap<State, u32> = BTreeMap::new();
-    let mut parent: BTreeMap<State, (State, Action)> = BTreeMap::new();
-    // push start; loop: pop the best; if cell == goal -> reconstruct;
-    // for each neighbour, update best/parent only if g improves
-    todo!()
-}
-
-/// Walks the `parent` links back from `end` to the start and returns the
-/// actions in chronological order.
-fn reconstruct(parent: &BTreeMap<State, (State, Action)>, end: State) -> Vec<Action> {
-    todo!()
 }
 
 #[cfg(test)]
