@@ -121,10 +121,15 @@ fn neighbors(s: State, env: &PlanEnv) -> Vec<(Action, State, u32)> {
 /// The plan has the lowest total cost, not necessarily the fewest rounds:
 /// with rocks, a longer route around them can be cheaper.
 ///
+/// The search is pruned in two ways that never discard the best plan: the
+/// estimate of the remaining cost includes the goal's own rock penalty, and
+/// states too far from the goal to reach it by `env.max_round` are skipped.
+///
 /// # Panics
 ///
-/// Panics if the total cost of a path overflows `u32`, and in the cases
-/// listed for [`neighbors`] (which `plan` calls).
+/// Panics if a cell coordinate overflows `i32`, or if the total cost of a
+/// path (one per move plus the rock penalties) overflows `u32`. Neither can
+/// happen if `env.rock_penalty` keeps costs small, as its docs require.
 #[must_use]
 pub fn plan(start: State, goal: Cell, env: &PlanEnv) -> Option<Vec<Action>> {
     if start.cell == goal {
@@ -135,12 +140,30 @@ pub fn plan(start: State, goal: Cell, env: &PlanEnv) -> Option<Vec<Action>> {
         return None;
     }
 
+    // A Ship moves at most one cell per round, so a state farther from the
+    // goal than the rounds left can never get there.
+    let too_late = |state: State| state.round.saturating_add(Round::from(heuristic(state.cell, goal))) > env.max_round;
+    if too_late(start) {
+        return None;
+    }
+
+    // Every route to the goal pays its rock penalty on the last step, so
+    // adding it to the estimate keeps the estimate admissible.
+    let goal_penalty = (env.rock_penalty)(goal);
+    let estimate = |cell: Cell| {
+        if cell == goal {
+            0
+        } else {
+            heuristic(cell, goal) + goal_penalty
+        }
+    };
+
     let mut open = BinaryHeap::new();
     let mut best: BTreeMap<State, u32> = BTreeMap::new();
     let mut parent: BTreeMap<State, (State, Action)> = BTreeMap::new();
 
     best.insert(start, 0);
-    open.push(Reverse((heuristic(start.cell, goal), 0u32, start)));
+    open.push(Reverse((estimate(start.cell), 0u32, start)));
 
     while let Some(Reverse((_, g, state))) = open.pop() {
         if state.cell == goal {
@@ -151,17 +174,19 @@ pub fn plan(start: State, goal: Cell, env: &PlanEnv) -> Option<Vec<Action>> {
             continue;
         }
         for (action, next, cost) in neighbors(state, env) {
+            if too_late(next) {
+                continue;
+            }
             let new_g = g + cost;
             if best.get(&next).is_none_or(|&b| new_g < b) {
                 best.insert(next, new_g);
                 parent.insert(next, (state, action));
-                open.push(Reverse((new_g + heuristic(next.cell, goal), new_g, next)));
+                open.push(Reverse((new_g + estimate(next.cell), new_g, next)));
             }
         }
     }
     None
 }
-
 /// Walks the `parent` links back from `end` to the start and returns the
 /// actions in chronological order.
 fn reconstruct(parent: &BTreeMap<State, (State, Action)>, end: State) -> Vec<Action> {
