@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
 /// The six hex directions, counter-clockwise starting from east.
 /// Always iterating in this order keeps tie-breaking deterministic.
-const DIRECTIONS: [Direction; 6] = [
+pub(crate) const DIRECTIONS: [Direction; 6] = [
     Direction::East,
     Direction::NorthEast,
     Direction::NorthWest,
