@@ -1,8 +1,8 @@
-use std::collections::BTreeSet;
-
 use ap_2026_common_code::geometry::{Cell, Direction};
 use ap_2026_common_code::shared::{Round, Seed};
 use ap_2026_common_code::wind::wind_at;
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
 /// The six hex directions, counter-clockwise starting from east.
 /// Always iterating in this order keeps tie-breaking deterministic.
@@ -42,6 +42,9 @@ pub struct PlanEnv<'a> {
     /// archipelago. With a `Map` this is `!map.is_water(cell)`.
     pub is_blocked: &'a dyn Fn(Cell) -> bool,
     /// Extra cost of entering a cell; `0` if it is not a rock.
+    ///
+    /// Penalties must be small enough that the total cost of any path fits
+    /// in a `u32`; otherwise `plan` and `neighbors` panic on overflow
     pub rock_penalty: &'a dyn Fn(Cell) -> u32,
     /// `(cell, round)` pairs that another Ship will occupy. May be empty.
     pub reserved: &'a BTreeSet<(Cell, Round)>,
@@ -59,8 +62,8 @@ fn heuristic(from: Cell, goal: Cell) -> u32 {
 ///
 /// # Panics
 ///
-/// Panics if a neighbouring cell's coordinates overflow `i32`, or if the
-/// cost of a move overflows `u32`. Neither can happen on a valid map.
+/// Panics if computing a neighbouring cell overflows `i32`
+/// (see [`Cell::neighbour`]), or if `1 + rock_penalty` overflows `u32`.
 fn neighbors(s: State, env: &PlanEnv) -> Vec<(Action, State, u32)> {
     // Stop if the round counter would overflow...
     let Some(next) = s.round.checked_add(1) else {
@@ -107,6 +110,68 @@ fn neighbors(s: State, env: &PlanEnv) -> Vec<(Action, State, u32)> {
     }
 
     out
+}
+
+/// A* over `(cell, round)`.
+///
+/// Returns the actions to perform, one per round starting at
+/// `start.round`. The plan is empty if `start.cell == goal`. Returns
+/// `None` if the goal is blocked or cannot be reached by `env.max_round`.
+///
+/// The plan has the lowest total cost, not necessarily the fewest rounds:
+/// with rocks, a longer route around them can be cheaper.
+///
+/// # Panics
+///
+/// Panics if the total cost of a path overflows `u32`, and in the cases
+/// listed for [`neighbors`] (which `plan` calls).
+pub fn plan(start: State, goal: Cell, env: &PlanEnv) -> Option<Vec<Action>> {
+    if start.cell == goal {
+        return Some(Vec::new());
+    }
+    // A blocked goal can never be reached: don't search the whole sea for it.
+    if (env.is_blocked)(goal) {
+        return None;
+    }
+
+    let mut open = BinaryHeap::new();
+    let mut best: BTreeMap<State, u32> = BTreeMap::new();
+    let mut parent: BTreeMap<State, (State, Action)> = BTreeMap::new();
+
+    best.insert(start, 0);
+    open.push(Reverse((heuristic(start.cell, goal), 0u32, start)));
+
+    while let Some(Reverse((_, g, state))) = open.pop() {
+        if state.cell == goal {
+            return Some(reconstruct(&parent, state));
+        }
+        // Stale entry: we already found a cheaper way to this state.
+        if g > best[&state] {
+            continue;
+        }
+        for (action, next, cost) in neighbors(state, env) {
+            let new_g = g + cost;
+            if best.get(&next).is_none_or(|&b| new_g < b) {
+                best.insert(next, new_g);
+                parent.insert(next, (state, action));
+                open.push(Reverse((new_g + heuristic(next.cell, goal), new_g, next)));
+            }
+        }
+    }
+    None
+}
+
+/// Walks the `parent` links back from `end` to the start and returns the
+/// actions in chronological order.
+fn reconstruct(parent: &BTreeMap<State, (State, Action)>, end: State) -> Vec<Action> {
+    let mut actions = Vec::new();
+    let mut current = end;
+    while let Some(&(previous, action)) = parent.get(&current) {
+        actions.push(action);
+        current = previous;
+    }
+    actions.reverse();
+    actions
 }
 
 #[cfg(test)]
@@ -300,5 +365,206 @@ mod tests {
             round: Round::MAX,
         };
         assert!(neighbors(last, &env).is_empty());
+    }
+
+    fn at(q: i32, r: i32, round: Round) -> State {
+        State {
+            cell: cell(q, r),
+            round,
+        }
+    }
+
+    /// Sails `actions` from `start()`, checking that each one is legal, and
+    /// returns the final cell and the total cost.
+    fn replay(actions: &[Action], env: &PlanEnv) -> (Cell, u32) {
+        let mut position = start().cell;
+        let mut round = start().round;
+        let mut total = 0;
+        for &action in actions {
+            if let Action::Move(d) = action {
+                let wind = wind_at(env.weather_seed, round);
+                assert_ne!(d.relative_angle(wind), 3, "against the wind in round {round}");
+                position = position.neighbour(d);
+                assert!(!(env.is_blocked)(position), "entered {position:?}");
+                total += (env.rock_penalty)(position);
+            }
+            total += 1;
+            round += 1;
+            assert!(round <= env.max_round);
+            assert!(!env.reserved.contains(&(position, round)));
+        }
+        (position, total)
+    }
+
+    /// The lowest cost to reach `goal`, found without A*: advance one round
+    /// at a time, keeping the cheapest cost of every occupied cell.
+    fn cheapest_cost(goal: Cell, env: &PlanEnv) -> Option<u32> {
+        let mut layer = BTreeMap::from([(start().cell, 0)]);
+        let mut cheapest: Option<u32> = None;
+        for round in start().round..env.max_round {
+            let mut following: BTreeMap<Cell, u32> = BTreeMap::new();
+            for (&from, &cost) in &layer {
+                for (_, state, step) in neighbors(State { cell: from, round }, env) {
+                    let known = following.entry(state.cell).or_insert(u32::MAX);
+                    *known = (*known).min(cost + step);
+                }
+            }
+            if let Some(&cost) = following.get(&goal) {
+                cheapest = Some(cheapest.map_or(cost, |c| c.min(cost)));
+            }
+            layer = following;
+        }
+        cheapest
+    }
+
+    /// Keeps the searches small: the sea is a disc of radius 4.
+    fn outside_disc(c: Cell) -> bool {
+        c.distance(cell(0, 0)) > 4
+    }
+
+    #[test]
+    fn reconstruct_is_empty_without_parents() {
+        assert!(reconstruct(&BTreeMap::new(), start()).is_empty());
+    }
+
+    #[test]
+    fn reconstruct_returns_the_actions_of_its_branch_in_order() {
+        let east = Action::Move(Direction::East);
+        let west = Action::Move(Direction::West);
+        let parent = BTreeMap::from([
+            (at(1, 0, 4), (start(), east)),
+            (at(1, 0, 5), (at(1, 0, 4), Action::Hold)),
+            (at(0, 0, 6), (at(1, 0, 5), west)),
+            // Another branch, not leading to the requested end.
+            (at(-1, 0, 4), (start(), west)),
+        ]);
+        assert_eq!(reconstruct(&parent, at(0, 0, 6)), vec![east, Action::Hold, west]);
+    }
+
+    #[test]
+    fn plan_is_empty_when_already_on_the_goal() {
+        let reserved = BTreeSet::new();
+        assert_eq!(plan(start(), start().cell, &env(&reserved)), Some(Vec::new()));
+    }
+
+    #[test]
+    fn plan_reaches_every_cell_at_the_lowest_cost() {
+        let reserved = BTreeSet::new();
+        let mut env = env(&reserved);
+        env.is_blocked = &outside_disc;
+        env.max_round = ROUND + 20;
+        for goal in cell(0, 0).disc(3).filter(|&c| c != start().cell) {
+            let actions = plan(start(), goal, &env).expect("open sea");
+            let (end, cost) = replay(&actions, &env);
+            assert_eq!(end, goal);
+            assert_eq!(Some(cost), cheapest_cost(goal, &env), "{goal:?}");
+        }
+    }
+
+    #[test]
+    fn plan_does_not_sail_straight_into_the_wind() {
+        let reserved = BTreeSet::new();
+        let env = env(&reserved);
+        let wind = wind_at(SEED, ROUND);
+        let upwind = DIRECTIONS
+            .into_iter()
+            .find(|d| d.relative_angle(wind) == 3)
+            .expect("one direction opposes the wind");
+        let goal = start().cell.neighbour(upwind);
+        let actions = plan(start(), goal, &env).expect("reachable");
+        assert!(actions.len() > 1);
+        assert_eq!(replay(&actions, &env).0, goal);
+    }
+
+    #[test]
+    fn plan_goes_around_a_wall() {
+        let reserved = BTreeSet::new();
+        let wall = |c: Cell| outside_disc(c) || (c.q == 1 && c.r <= 1);
+        let mut env = env(&reserved);
+        env.is_blocked = &wall;
+        env.max_round = ROUND + 30;
+        let goal = cell(3, -1);
+        let actions = plan(start(), goal, &env).expect("there is a way around");
+        let (end, cost) = replay(&actions, &env);
+        assert_eq!(end, goal);
+        assert!(cost > heuristic(start().cell, goal));
+        assert_eq!(Some(cost), cheapest_cost(goal, &env));
+    }
+
+    #[test]
+    fn plan_rejects_a_blocked_goal() {
+        let reserved = BTreeSet::new();
+        let goal = cell(2, 0);
+        let island = |c: Cell| c == goal;
+        let mut env = env(&reserved);
+        env.is_blocked = &island;
+        assert_eq!(plan(start(), goal, &env), None);
+    }
+
+    #[test]
+    fn plan_gives_up_on_an_enclosed_goal() {
+        let reserved = BTreeSet::new();
+        let goal = cell(3, 0);
+        let enclosure = |c: Cell| outside_disc(c) || c.distance(goal) == 1;
+        let mut env = env(&reserved);
+        env.is_blocked = &enclosure;
+        env.max_round = ROUND + 20;
+        assert_eq!(plan(start(), goal, &env), None);
+    }
+
+    #[test]
+    fn plan_respects_max_round() {
+        let reserved = BTreeSet::new();
+        let mut env = env(&reserved);
+        let goal = cell(3, 0);
+        let needed = plan(start(), goal, &env).expect("reachable").len();
+        let needed = Round::try_from(needed).expect("short plan");
+        env.max_round = ROUND + needed;
+        assert!(plan(start(), goal, &env).is_some());
+        env.max_round = ROUND + needed - 1;
+        assert_eq!(plan(start(), goal, &env), None);
+    }
+
+    #[test]
+    fn plan_arrives_later_when_the_goal_is_reserved() {
+        let goal = start().cell.neighbour(sailable()[0]);
+        let reserved = BTreeSet::from([(goal, ROUND + 1)]);
+        let env = env(&reserved);
+        let actions = plan(start(), goal, &env).expect("free later");
+        assert!(actions.len() > 1);
+        assert_eq!(replay(&actions, &env).0, goal);
+    }
+
+    #[test]
+    fn plan_avoids_an_expensive_rock() {
+        let reserved = BTreeSet::new();
+        let goal = start().cell.neighbour(sailable()[0]).neighbour(sailable()[0]);
+        let rock = start().cell.neighbour(sailable()[0]);
+        let penalty = |c: Cell| if c == rock { 100 } else { 0 };
+        let mut env = env(&reserved);
+        env.rock_penalty = &penalty;
+        let actions = plan(start(), goal, &env).expect("reachable");
+        let (end, cost) = replay(&actions, &env);
+        assert_eq!(end, goal);
+        assert!(cost < 100, "the plan crossed the rock");
+    }
+
+    #[test]
+    fn plan_crosses_a_rock_when_it_is_the_goal() {
+        let reserved = BTreeSet::new();
+        let goal = start().cell.neighbour(sailable()[0]);
+        let penalty = |c: Cell| if c == goal { 100 } else { 0 };
+        let mut env = env(&reserved);
+        env.rock_penalty = &penalty;
+        let actions = plan(start(), goal, &env).expect("reachable");
+        assert_eq!(replay(&actions, &env), (goal, 101));
+    }
+
+    #[test]
+    fn plan_is_deterministic() {
+        let reserved = BTreeSet::new();
+        let env = env(&reserved);
+        let goal = cell(3, -2);
+        assert_eq!(plan(start(), goal, &env), plan(start(), goal, &env));
     }
 }
