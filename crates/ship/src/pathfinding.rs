@@ -50,6 +50,11 @@ pub struct PlanEnv<'a> {
     pub max_round: Round,
 }
 
+/// Admissible heuristic: the hex distance to the goal. Wind can only make a
+/// path longer, never shorter, so this never overestimates the real cost.
+fn heuristic(from: Cell, goal: Cell) -> u32 {
+    from.distance(goal)
+}
 
 /// A* over `(cell, round)`.
 ///
@@ -69,4 +74,68 @@ pub fn plan(start: State, goal: Cell, env: &PlanEnv) -> Option<Vec<Action>> {
 /// actions in chronological order.
 fn reconstruct(parent: &BTreeMap<State, (State, Action)>, end: State) -> Vec<Action> {
     todo!()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cell(q: i32, r: i32) -> Cell {
+        Cell { q, r }
+    }
+
+    #[test]
+    fn heuristic_is_zero_at_the_goal() {
+        for c in cell(0, 0).disc(3) {
+            assert_eq!(heuristic(c, c), 0);
+        }
+    }
+
+    #[test]
+    fn heuristic_is_one_for_every_neighbour() {
+        let from = cell(2, -1);
+        for direction in DIRECTIONS {
+            assert_eq!(heuristic(from, from.neighbour(direction)), 1);
+        }
+    }
+
+    #[test]
+    fn heuristic_counts_the_steps_of_a_straight_line() {
+        let from = cell(-2, 3);
+        for direction in DIRECTIONS {
+            let mut goal = from;
+            for steps in 1..=5 {
+                goal = goal.neighbour(direction);
+                assert_eq!(heuristic(from, goal), steps);
+            }
+        }
+    }
+
+    #[test]
+    fn heuristic_matches_hand_computed_off_axis_distances() {
+        assert_eq!(heuristic(cell(0, 0), cell(2, 1)), 3);
+        assert_eq!(heuristic(cell(0, 0), cell(3, -1)), 3);
+        assert_eq!(heuristic(cell(-2, -1), cell(1, 2)), 6);
+        assert_eq!(heuristic(cell(4, -3), cell(-1, 1)), 5);
+    }
+
+    #[test]
+    fn heuristic_is_symmetric() {
+        for a in cell(0, 0).disc(3) {
+            for b in cell(0, 0).disc(3) {
+                assert_eq!(heuristic(a, b), heuristic(b, a));
+            }
+        }
+    }
+
+    #[test]
+    fn heuristic_is_consistent_across_one_step() {
+        let goal = cell(1, -2);
+        for from in cell(0, 0).disc(4) {
+            for direction in DIRECTIONS {
+                let next = from.neighbour(direction);
+                assert!(heuristic(from, goal) <= 1 + heuristic(next, goal));
+            }
+        }
+    }
 }
