@@ -22,6 +22,7 @@ pub enum GenError {
 }
 
 const MAX_GENERATION_ATTEMPTS: u8 = 20;
+const MIN_ISLAND_COUNT: u8 = 2;
 const MIN_ISLAND_SIZE: u8 = 1;
 const MAX_ISLAND_SIZE: u8 = 3;
 const MIN_ARCHIPELAGO_RADIUS: u32 = 3;
@@ -156,8 +157,8 @@ impl Chart {
             ));
         }
 
-        if params.island_count < 1 {
-            return Err(InvalidParams("island_count must be at least 1"));
+        if params.island_count < MIN_ISLAND_COUNT {
+            return Err(InvalidParams("island_count must be at least 2"));
         }
 
         if params.hull_strength < 1 {
@@ -628,7 +629,7 @@ mod tests {
             .with_archipelago_radius(3)
             .with_vision_range(2)
             .with_bombard_range(2)
-            .with_island_count(1)
+            .with_island_count(2)
             .with_cliff_count(0)
             .with_rock_count(0)
             .with_hull_strength(1)
@@ -644,7 +645,7 @@ mod tests {
             .with_vision_range(0)
             .with_bombard_range(0)
             .with_bombard_damage(0)
-            .with_island_count(1)
+            .with_island_count(2)
             .with_cliff_count(0)
             .with_rock_count(0);
         assert_eq!(Chart::validate_params(&params), Ok(()));
@@ -653,13 +654,13 @@ mod tests {
     #[test]
     fn validate_params_accepts_exact_unreserved_cell_capacity() {
         // Radius 3 has 3 * 3 * 4 + 1 = 37 total cells and 24 reserved corner cells -> 13 unreserved cells.
-        // 1 island + 6 cliffs + 5 rocks + 1 treasure = 13 required cells.
+        // 2 islands + 5 cliffs + 5 rocks + 1 treasure = 13 required cells.
         let params = Params::default()
             .with_archipelago_radius(3)
             .with_vision_range(2)
             .with_bombard_range(1)
-            .with_island_count(1)
-            .with_cliff_count(6)
+            .with_island_count(2)
+            .with_cliff_count(5)
             .with_rock_count(5);
         assert_eq!(Chart::validate_params(&params), Ok(()));
     }
@@ -671,7 +672,7 @@ mod tests {
                 .with_archipelago_radius(radius)
                 .with_vision_range(0)
                 .with_bombard_range(0)
-                .with_island_count(1)
+                .with_island_count(2)
                 .with_cliff_count(0)
                 .with_rock_count(0);
             assert_invalid_params(&params);
@@ -703,9 +704,11 @@ mod tests {
     }
 
     #[test]
-    fn validate_params_rejects_zero_island_count() {
-        let params = Params::default().with_island_count(0);
-        assert_invalid_params(&params);
+    fn validate_params_rejects_island_count_below_minimum() {
+        for island_count in 0..MIN_ISLAND_COUNT {
+            let params = Params::default().with_island_count(island_count);
+            assert_invalid_params(&params);
+        }
     }
 
     #[test]
@@ -728,14 +731,14 @@ mod tests {
 
     #[test]
     fn validate_params_rejects_insufficient_unreserved_cells() {
-        // Radius 3 has 13 unreserved cells; 1 + 6 + 6 + 1 = 14 required cells.
+        // Radius 3 has 13 unreserved cells; 2 + 6 + 5 + 1 = 14 required cells.
         let params = Params::default()
             .with_archipelago_radius(3)
             .with_vision_range(2)
             .with_bombard_range(1)
-            .with_island_count(1)
+            .with_island_count(2)
             .with_cliff_count(6)
-            .with_rock_count(6);
+            .with_rock_count(5);
         assert_invalid_params(&params);
     }
 
@@ -1036,10 +1039,10 @@ mod tests {
         let param_sets = [
             Params::default(),
             Params::default()
-                .with_archipelago_radius(3)
+                .with_archipelago_radius(4)
                 .with_vision_range(2)
                 .with_bombard_range(1)
-                .with_island_count(1)
+                .with_island_count(2)
                 .with_cliff_count(0)
                 .with_rock_count(2),
             Params::default()
