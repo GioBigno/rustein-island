@@ -74,15 +74,21 @@ impl Chart {
     /// Generates a new [`Chart`] deterministically from a game `seed` and `params`.
     ///
     /// Given the same `seed` and `params`, this function always produces the same
-    /// map and weather seed. It derives two independent
+    /// map, treasure cell, island clues, and weather seed. It derives two independent
     /// seeds so that [`Chart::weather_seed`] reveals nothing about map generation.
+    ///
+    /// On success, the generated world guarantees:
+    /// - Clear water is connected and all six corner spawn zones are clear.
+    /// - The hidden treasure lies on clear water, away from land and corner spawn zones.
+    /// - Each island holds one true [`Clue`] (soundness), and the intersection of all
+    ///   island clues over water cells uniquely identifies the treasure (sufficiency).
     ///
     /// # Errors
     ///
     /// Returns:
     /// - [`GenError::InvalidParams`] if `params` violates any game or geometric invariant.
-    /// - [`GenError::ExhaustedAttempts`] if a valid Archipelago cannot be constructed
-    ///   within `MAX_GENERATION_ATTEMPTS` attempts.
+    /// - [`GenError::ExhaustedAttempts`] if a valid, solvable Archipelago cannot be
+    ///   constructed within `MAX_GENERATION_ATTEMPTS` attempts.
     pub fn generate(seed: Seed, params: &Params) -> Result<Self, GenError> {
         Self::validate_params(params)?;
 
