@@ -69,8 +69,15 @@ pub enum Action {
 /// Chooses the action for this round.
 #[must_use]
 pub fn decide(state: &ShipState) -> Action {
+    //if Treasure cell is known and Ship is on it
     if state.treasure == Some(state.position) {
         return Action::Declare;
+
+    //if moored at an Island that still owes a full-strength Clue
+    }else if let Some(islandId)=state.moored_at  {
+        if state.islands.get(&islandId).is_some(){
+           return Action::AskClue;
+        }
     }
     Action::Hold
 }
