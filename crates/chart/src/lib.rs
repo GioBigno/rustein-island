@@ -1495,4 +1495,631 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn generate_clue_within_holds_for_treasure_and_respects_slack() {
+        let treasure = Cell { q: 1, r: -1 };
+        let mut rng = StdRng::seed_from_u64(42);
+        assert_eq!(Chart::generate_clue(ClueKind::Within, &[], treasure, 2, &mut rng), None);
+
+        let landmarks = [Cell { q: 4, r: 0 }, Cell { q: -3, r: 2 }, Cell { q: 0, r: -4 }];
+        for max_slack in 0..=2 {
+            for seed in 0..20 {
+                let mut rng = StdRng::seed_from_u64(seed);
+                let clue = Chart::generate_clue(ClueKind::Within, &landmarks, treasure, max_slack, &mut rng)
+                    .expect("Within clue should be generated when landmarks is non-empty");
+                assert!(clue.holds(treasure));
+                let Clue::Within { centre, radius } = clue else {
+                    panic!("expected Clue::Within, got {clue:?}");
+                };
+                assert!(landmarks.contains(&centre));
+                let dist = centre.distance(treasure);
+                assert!((dist..=dist + max_slack).contains(&radius));
+            }
+        }
+    }
+
+    #[test]
+    fn generate_clue_beyond_holds_for_treasure_and_handles_edge_cases() {
+        let treasure = Cell { q: 1, r: -1 };
+        let mut rng = StdRng::seed_from_u64(42);
+        assert_eq!(Chart::generate_clue(ClueKind::Beyond, &[], treasure, 2, &mut rng), None);
+        // Landmark at distance 0 from treasure cannot produce a valid Beyond clue.
+        assert_eq!(
+            Chart::generate_clue(ClueKind::Beyond, &[treasure], treasure, 2, &mut rng),
+            None
+        );
+
+        let landmarks = [Cell { q: 4, r: 0 }, Cell { q: -3, r: 2 }, Cell { q: 0, r: -4 }];
+        for max_slack in 0..=2 {
+            for seed in 0..20 {
+                let mut rng = StdRng::seed_from_u64(seed);
+                let clue = Chart::generate_clue(ClueKind::Beyond, &landmarks, treasure, max_slack, &mut rng)
+                    .expect("Beyond clue should be generated when landmarks are at distance >= 1");
+                assert!(clue.holds(treasure));
+                let Clue::Beyond { centre, radius } = clue else {
+                    panic!("expected Clue::Beyond, got {clue:?}");
+                };
+                assert!(landmarks.contains(&centre));
+                let max_radius = centre.distance(treasure) - 1;
+                let min_radius = max_radius.saturating_sub(max_slack);
+                assert!((min_radius..=max_radius).contains(&radius));
+            }
+        }
+    }
+
+    #[test]
+    fn generate_clue_half_plane_holds_for_treasure_and_respects_slack() {
+        let treasure = Cell { q: 2, r: -1 };
+        for max_slack in 0..=2 {
+            for seed in 0..20 {
+                let mut rng = StdRng::seed_from_u64(seed);
+                // HalfPlane does not depend on landmarks.
+                let clue = Chart::generate_clue(ClueKind::HalfPlane, &[], treasure, max_slack, &mut rng)
+                    .expect("HalfPlane clue should always be generated");
+                assert!(clue.holds(treasure));
+                let Clue::HalfPlane { axis, bound } = clue else {
+                    panic!("expected Clue::HalfPlane, got {clue:?}");
+                };
+                let coord = match axis {
+                    Axis::Q => treasure.q,
+                    Axis::R => treasure.r,
+                    Axis::S => treasure.s(),
+                };
+                let slack = max_slack.cast_signed();
+                match bound {
+                    Bound::AtMost(k) => assert!((coord..=coord + slack).contains(&k)),
+                    Bound::AtLeast(k) => assert!((coord - slack..=coord).contains(&k)),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn generate_clue_nearer_holds_for_treasure_and_handles_edge_cases() {
+        let treasure = Cell { q: 0, r: 0 };
+        let mut rng = StdRng::seed_from_u64(42);
+        assert_eq!(Chart::generate_clue(ClueKind::Nearer, &[], treasure, 0, &mut rng), None);
+        assert_eq!(
+            Chart::generate_clue(ClueKind::Nearer, &[Cell { q: 2, r: 0 }], treasure, 0, &mut rng),
+            None
+        );
+
+        // Equidistant landmarks always tie and return None.
+        let equidistant = [Cell { q: 2, r: 0 }, Cell { q: -2, r: 0 }, Cell { q: 0, r: 2 }];
+        for seed in 0..20 {
+            let mut rng = StdRng::seed_from_u64(seed);
+            assert_eq!(
+                Chart::generate_clue(ClueKind::Nearer, &equidistant, treasure, 0, &mut rng),
+                None
+            );
+        }
+
+        // Landmarks at different distances produce valid Nearer clues.
+        let landmarks = [Cell { q: 1, r: 0 }, Cell { q: 4, r: 0 }, Cell { q: -3, r: 1 }];
+        let mut generated = 0;
+        for seed in 0..40 {
+            let mut rng = StdRng::seed_from_u64(seed);
+            if let Some(clue) = Chart::generate_clue(ClueKind::Nearer, &landmarks, treasure, 0, &mut rng) {
+                assert!(clue.holds(treasure));
+                let Clue::Nearer { a, b } = clue else {
+                    panic!("expected Clue::Nearer, got {clue:?}");
+                };
+                assert!(landmarks.contains(&a));
+                assert!(landmarks.contains(&b));
+                assert!(a.distance(treasure) < b.distance(treasure));
+                generated += 1;
+            }
+        }
+        assert!(generated > 0, "expected at least one Nearer clue to be generated");
+    }
+
+    #[test]
+    fn generate_clue_is_deterministic_for_same_rng_seed() {
+        let treasure = Cell { q: 1, r: -1 };
+        let landmarks = [Cell { q: 4, r: 0 }, Cell { q: -2, r: 2 }, Cell { q: 0, r: -4 }];
+
+        for seed in [0, 1, 42, 999_999, u64::MAX] {
+            for kind_idx in 0..4u8 {
+                let make_kind = || match kind_idx {
+                    0 => ClueKind::Within,
+                    1 => ClueKind::Beyond,
+                    2 => ClueKind::HalfPlane,
+                    _ => ClueKind::Nearer,
+                };
+                let mut rng_a = StdRng::seed_from_u64(seed);
+                let mut rng_b = StdRng::seed_from_u64(seed);
+                assert_eq!(
+                    Chart::generate_clue(make_kind(), &landmarks, treasure, 2, &mut rng_a),
+                    Chart::generate_clue(make_kind(), &landmarks, treasure, 2, &mut rng_b)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn collect_landmarks_includes_corners_cliffs_and_one_cell_per_island() {
+        let mut sea = clear_disc(4);
+        let island0_cells = [Cell { q: 0, r: 0 }, Cell { q: 1, r: 0 }];
+        let island1_cells = [Cell { q: -2, r: 1 }, Cell { q: -2, r: 2 }, Cell { q: -1, r: 1 }];
+        let cliff_cells = [Cell { q: 0, r: -2 }, Cell { q: 2, r: -2 }];
+        let rock_cell = Cell { q: 0, r: 2 };
+
+        for cell in island0_cells {
+            sea.insert(cell, Terrain::Island(IslandId(0)));
+        }
+        for cell in island1_cells {
+            sea.insert(cell, Terrain::Island(IslandId(1)));
+        }
+        for cell in cliff_cells {
+            sea.insert(cell, Terrain::Cliff);
+        }
+        sea.insert(rock_cell, Terrain::Rock);
+
+        let map = DefaultMap::try_new(4, sea).expect("valid map");
+        let landmarks = Chart::collect_landmarks(&map);
+
+        // 6 corners + 2 cliffs + 2 islands (one cell each) = 10 landmarks.
+        assert_eq!(landmarks.len(), 10);
+
+        for corner in map.corners() {
+            assert!(landmarks.contains(&corner), "missing corner {corner:?}");
+        }
+        for cliff in cliff_cells {
+            assert!(landmarks.contains(&cliff), "missing cliff {cliff:?}");
+        }
+        assert_eq!(
+            island0_cells.iter().filter(|c| landmarks.contains(c)).count(),
+            1,
+            "expected exactly one representative cell for island 0"
+        );
+        assert_eq!(
+            island1_cells.iter().filter(|c| landmarks.contains(c)).count(),
+            1,
+            "expected exactly one representative cell for island 1"
+        );
+        assert!(!landmarks.contains(&rock_cell), "rock must not be a landmark");
+    }
+
+    #[test]
+    fn collect_landmarks_on_all_clear_map_returns_only_corners() {
+        let map = DefaultMap::try_new(3, clear_disc(3)).expect("valid map");
+        let landmarks = Chart::collect_landmarks(&map);
+        let expected: BTreeSet<Cell> = map.corners().into_iter().collect();
+        let actual: BTreeSet<Cell> = landmarks.iter().copied().collect();
+
+        assert_eq!(landmarks.len(), 6);
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn build_clue_pool_contains_only_sound_non_trivial_unique_clues() {
+        let map = DefaultMap::try_new(4, clear_disc(4)).expect("valid map");
+        let water_cells: Vec<Cell> = map.water_cells().collect();
+        let landmarks = Chart::collect_landmarks(&map);
+        let treasure = Cell { q: 0, r: 0 };
+
+        for max_slack in 0..=2 {
+            let mut rng = StdRng::seed_from_u64(42);
+            let pool = Chart::build_clue_pool(&landmarks, &water_cells, treasure, 24, max_slack, &mut rng);
+
+            assert!(!pool.is_empty());
+            assert!(pool.len() <= 24);
+
+            let unique: BTreeSet<Clue> = pool.iter().copied().collect();
+            assert_eq!(unique.len(), pool.len(), "pool must not contain duplicate clues");
+
+            for clue in &pool {
+                assert!(clue.holds(treasure), "clue {clue:?} must hold for treasure");
+                let matches = water_cells.iter().filter(|&&c| clue.holds(c)).count();
+                assert!(matches > 1, "clue {clue:?} must leave more than 1 water cell");
+                assert!(
+                    matches < water_cells.len(),
+                    "clue {clue:?} must eliminate at least 1 water cell"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn build_clue_pool_zero_target_returns_empty() {
+        let map = DefaultMap::try_new(3, clear_disc(3)).expect("valid map");
+        let water_cells: Vec<Cell> = map.water_cells().collect();
+        let landmarks = Chart::collect_landmarks(&map);
+        let mut rng = StdRng::seed_from_u64(42);
+
+        let pool = Chart::build_clue_pool(&landmarks, &water_cells, Cell { q: 0, r: 0 }, 0, 2, &mut rng);
+        assert!(pool.is_empty());
+    }
+
+    #[test]
+    fn build_clue_pool_is_deterministic_for_same_rng_seed() {
+        let map = DefaultMap::try_new(4, clear_disc(4)).expect("valid map");
+        let water_cells: Vec<Cell> = map.water_cells().collect();
+        let landmarks = Chart::collect_landmarks(&map);
+        let treasure = Cell { q: 1, r: -1 };
+
+        for seed in [0, 1, 42, 999_999, u64::MAX] {
+            let mut rng_a = StdRng::seed_from_u64(seed);
+            let mut rng_b = StdRng::seed_from_u64(seed);
+            assert_eq!(
+                Chart::build_clue_pool(&landmarks, &water_cells, treasure, 24, 2, &mut rng_a),
+                Chart::build_clue_pool(&landmarks, &water_cells, treasure, 24, 2, &mut rng_b)
+            );
+        }
+    }
+
+    #[test]
+    fn select_clues_returns_exact_island_count_pinpointing_treasure() {
+        let map = DefaultMap::try_new(4, clear_disc(4)).expect("valid map");
+        let water_cells: Vec<Cell> = map.water_cells().collect();
+        let treasure = Cell { q: 1, r: -1 };
+
+        // Three tight half-planes uniquely identify treasure on a hex grid (q + r + s = 0).
+        let pool = vec![
+            Clue::HalfPlane {
+                axis: Axis::Q,
+                bound: Bound::AtLeast(treasure.q),
+            },
+            Clue::HalfPlane {
+                axis: Axis::R,
+                bound: Bound::AtLeast(treasure.r),
+            },
+            Clue::HalfPlane {
+                axis: Axis::S,
+                bound: Bound::AtLeast(treasure.s()),
+            },
+        ];
+
+        let mut rng = StdRng::seed_from_u64(42);
+        let clues = Chart::select_clues(&pool, &water_cells, 3, &mut rng).expect("should select 3 clues");
+
+        assert_eq!(clues.len(), 3);
+        assert!((0..3).all(|i| clues.contains_key(&IslandId(i))));
+        assert!(Chart::verify_solvability(&map, treasure, &clues, 3));
+    }
+
+    #[test]
+    fn select_clues_handles_extra_islands_after_unique_solution() {
+        let map = DefaultMap::try_new(4, clear_disc(4)).expect("valid map");
+        let water_cells: Vec<Cell> = map.water_cells().collect();
+        let treasure = Cell { q: 0, r: 0 };
+
+        let pool = vec![
+            Clue::HalfPlane {
+                axis: Axis::Q,
+                bound: Bound::AtLeast(0),
+            },
+            Clue::HalfPlane {
+                axis: Axis::R,
+                bound: Bound::AtLeast(0),
+            },
+            Clue::HalfPlane {
+                axis: Axis::S,
+                bound: Bound::AtLeast(0),
+            },
+            Clue::HalfPlane {
+                axis: Axis::Q,
+                bound: Bound::AtMost(1),
+            },
+            Clue::HalfPlane {
+                axis: Axis::R,
+                bound: Bound::AtMost(1),
+            },
+        ];
+
+        let mut rng = StdRng::seed_from_u64(7);
+        let clues = Chart::select_clues(&pool, &water_cells, 5, &mut rng).expect("should select 5 clues");
+
+        assert_eq!(clues.len(), 5);
+        assert!(Chart::verify_solvability(&map, treasure, &clues, 5));
+    }
+
+    #[test]
+    fn select_clues_returns_none_when_pool_too_small_or_unsolvable() {
+        let map = DefaultMap::try_new(4, clear_disc(4)).expect("valid map");
+        let water_cells: Vec<Cell> = map.water_cells().collect();
+        let mut rng = StdRng::seed_from_u64(42);
+
+        // Pool smaller than island_count.
+        let small_pool = vec![
+            Clue::HalfPlane {
+                axis: Axis::Q,
+                bound: Bound::AtLeast(0),
+            },
+            Clue::HalfPlane {
+                axis: Axis::R,
+                bound: Bound::AtLeast(0),
+            },
+        ];
+        assert_eq!(Chart::select_clues(&small_pool, &water_cells, 3, &mut rng), None);
+
+        // Pool with enough clues, but their intersection still leaves multiple cells.
+        let unsolvable_pool = vec![
+            Clue::HalfPlane {
+                axis: Axis::Q,
+                bound: Bound::AtLeast(-2),
+            },
+            Clue::HalfPlane {
+                axis: Axis::Q,
+                bound: Bound::AtLeast(-1),
+            },
+            Clue::HalfPlane {
+                axis: Axis::Q,
+                bound: Bound::AtMost(2),
+            },
+        ];
+        assert_eq!(Chart::select_clues(&unsolvable_pool, &water_cells, 3, &mut rng), None);
+    }
+
+    #[test]
+    fn select_clues_is_deterministic_for_same_rng_seed() {
+        let map = DefaultMap::try_new(4, clear_disc(4)).expect("valid map");
+        let water_cells: Vec<Cell> = map.water_cells().collect();
+        let treasure = Cell { q: 1, r: -1 };
+        let pool = vec![
+            Clue::HalfPlane {
+                axis: Axis::Q,
+                bound: Bound::AtLeast(treasure.q),
+            },
+            Clue::HalfPlane {
+                axis: Axis::R,
+                bound: Bound::AtLeast(treasure.r),
+            },
+            Clue::HalfPlane {
+                axis: Axis::S,
+                bound: Bound::AtLeast(treasure.s()),
+            },
+            Clue::HalfPlane {
+                axis: Axis::Q,
+                bound: Bound::AtMost(treasure.q),
+            },
+            Clue::HalfPlane {
+                axis: Axis::R,
+                bound: Bound::AtMost(treasure.r),
+            },
+        ];
+
+        for seed in [0, 1, 42, 999_999, u64::MAX] {
+            let mut rng_a = StdRng::seed_from_u64(seed);
+            let mut rng_b = StdRng::seed_from_u64(seed);
+            assert_eq!(
+                Chart::select_clues(&pool, &water_cells, 4, &mut rng_a),
+                Chart::select_clues(&pool, &water_cells, 4, &mut rng_b)
+            );
+        }
+    }
+
+    #[test]
+    fn verify_solvability_accepts_sound_and_sufficient_clue_set() {
+        let map = DefaultMap::try_new(4, clear_disc(4)).expect("valid map");
+        let treasure = Cell { q: 1, r: -1 };
+        let clues = BTreeMap::from([
+            (
+                IslandId(0),
+                Clue::HalfPlane {
+                    axis: Axis::Q,
+                    bound: Bound::AtLeast(1),
+                },
+            ),
+            (
+                IslandId(1),
+                Clue::HalfPlane {
+                    axis: Axis::R,
+                    bound: Bound::AtLeast(-1),
+                },
+            ),
+            (
+                IslandId(2),
+                Clue::HalfPlane {
+                    axis: Axis::S,
+                    bound: Bound::AtLeast(0),
+                },
+            ),
+        ]);
+
+        assert!(Chart::verify_solvability(&map, treasure, &clues, 3));
+    }
+
+    #[test]
+    fn verify_solvability_rejects_wrong_island_count_or_missing_ids() {
+        let map = DefaultMap::try_new(4, clear_disc(4)).expect("valid map");
+        let treasure = Cell { q: 0, r: 0 };
+        let valid_clues = BTreeMap::from([
+            (
+                IslandId(0),
+                Clue::HalfPlane {
+                    axis: Axis::Q,
+                    bound: Bound::AtLeast(0),
+                },
+            ),
+            (
+                IslandId(1),
+                Clue::HalfPlane {
+                    axis: Axis::R,
+                    bound: Bound::AtLeast(0),
+                },
+            ),
+            (
+                IslandId(2),
+                Clue::HalfPlane {
+                    axis: Axis::S,
+                    bound: Bound::AtLeast(0),
+                },
+            ),
+        ]);
+
+        // Mismatched island_count.
+        assert!(!Chart::verify_solvability(&map, treasure, &valid_clues, 4));
+        assert!(!Chart::verify_solvability(&map, treasure, &valid_clues, 2));
+
+        // Right count, but non-contiguous IslandId keys (missing IslandId(2)).
+        let gap_clues = BTreeMap::from([
+            (IslandId(0), valid_clues[&IslandId(0)]),
+            (IslandId(1), valid_clues[&IslandId(1)]),
+            (IslandId(3), valid_clues[&IslandId(2)]),
+        ]);
+        assert!(!Chart::verify_solvability(&map, treasure, &gap_clues, 3));
+    }
+
+    #[test]
+    fn verify_solvability_rejects_unsound_clue() {
+        let map = DefaultMap::try_new(4, clear_disc(4)).expect("valid map");
+        let treasure = Cell { q: 0, r: 0 };
+        let unsound = BTreeMap::from([
+            (
+                IslandId(0),
+                Clue::HalfPlane {
+                    axis: Axis::Q,
+                    bound: Bound::AtLeast(1), // False for treasure (0, 0)
+                },
+            ),
+            (
+                IslandId(1),
+                Clue::HalfPlane {
+                    axis: Axis::R,
+                    bound: Bound::AtLeast(0),
+                },
+            ),
+            (
+                IslandId(2),
+                Clue::HalfPlane {
+                    axis: Axis::S,
+                    bound: Bound::AtLeast(0),
+                },
+            ),
+        ]);
+
+        assert!(!Chart::verify_solvability(&map, treasure, &unsound, 3));
+    }
+
+    #[test]
+    fn verify_solvability_rejects_insufficient_clues() {
+        let map = DefaultMap::try_new(4, clear_disc(4)).expect("valid map");
+        let treasure = Cell { q: 0, r: 0 };
+        // Loose bounds leave multiple water cells surviving.
+        let insufficient = BTreeMap::from([
+            (
+                IslandId(0),
+                Clue::HalfPlane {
+                    axis: Axis::Q,
+                    bound: Bound::AtLeast(-1),
+                },
+            ),
+            (
+                IslandId(1),
+                Clue::HalfPlane {
+                    axis: Axis::R,
+                    bound: Bound::AtLeast(-1),
+                },
+            ),
+            (
+                IslandId(2),
+                Clue::HalfPlane {
+                    axis: Axis::S,
+                    bound: Bound::AtLeast(-1),
+                },
+            ),
+        ]);
+
+        assert!(!Chart::verify_solvability(&map, treasure, &insufficient, 3));
+    }
+
+    #[test]
+    fn generate_produces_valid_map_and_solvable_clues() {
+        let param_sets = [
+            Params::default(),
+            Params::default()
+                .with_archipelago_radius(4)
+                .with_vision_range(2)
+                .with_bombard_range(1)
+                .with_island_count(3)
+                .with_cliff_count(0)
+                .with_rock_count(2),
+            Params::default()
+                .with_archipelago_radius(5)
+                .with_vision_range(3)
+                .with_bombard_range(2)
+                .with_island_count(4)
+                .with_cliff_count(5)
+                .with_rock_count(8),
+        ];
+
+        for params in &param_sets {
+            let reserved_corners = Chart::reserved_corners_for_radius(params.archipelago_radius);
+            for seed in 0..5 {
+                let chart = Chart::generate(seed, params).expect("Chart::generate should succeed");
+                let map = chart.map();
+                assert_eq!(map.radius(), params.archipelago_radius);
+
+                let mut island_ids = BTreeSet::new();
+                let mut cliff_count = 0u16;
+                let mut rock_count = 0u16;
+                let mut sea = BTreeMap::new();
+
+                for cell in (Cell { q: 0, r: 0 }).disc(params.archipelago_radius) {
+                    let terrain = map.terrain(cell).expect("cell in disc must exist on map");
+                    sea.insert(cell, terrain);
+                    match terrain {
+                        Terrain::Island(id) => {
+                            island_ids.insert(id);
+                        }
+                        Terrain::Cliff => cliff_count += 1,
+                        Terrain::Rock => rock_count += 1,
+                        Terrain::Clear => {}
+                    }
+                    if reserved_corners.contains(&cell) {
+                        assert_eq!(terrain, Terrain::Clear, "reserved corner cell {cell:?} must be clear");
+                    }
+                }
+
+                let expected_ids: BTreeSet<IslandId> = (0..params.island_count).map(IslandId).collect();
+                assert_eq!(island_ids, expected_ids);
+                assert_eq!(cliff_count, params.cliff_count);
+                assert_eq!(rock_count, params.rock_count);
+                assert!(Chart::is_clear_water_connected(&sea));
+                assert!(Chart::verify_solvability(
+                    &chart.map,
+                    chart.treasure_cell,
+                    &chart.clues,
+                    params.island_count
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn generate_is_fully_deterministic_for_same_seed_and_params() {
+        let params = Params::default();
+        for seed in [0, 1, 42, 123_456, u64::MAX] {
+            let first = Chart::generate(seed, &params).expect("first generation should succeed");
+            let second = Chart::generate(seed, &params).expect("second generation should succeed");
+
+            assert_eq!(first.weather_seed(), second.weather_seed());
+            assert_eq!(first.treasure_cell, second.treasure_cell);
+            assert_eq!(first.clues, second.clues);
+            for cell in (Cell { q: 0, r: 0 }).disc(params.archipelago_radius) {
+                assert_eq!(first.map().terrain(cell), second.map().terrain(cell));
+            }
+        }
+    }
+
+    #[test]
+    fn generate_distinct_seeds_produce_distinct_charts() {
+        let params = Params::default();
+        let seeds = [0, 1, 2, 42, 999_999];
+        let mut weather_seeds = BTreeSet::new();
+        let mut clue_sets = BTreeSet::new();
+
+        for seed in seeds {
+            let chart = Chart::generate(seed, &params).expect("Chart::generate should succeed");
+            assert!(weather_seeds.insert(chart.weather_seed()));
+            clue_sets.insert(chart.clues);
+        }
+
+        assert!(
+            clue_sets.len() > 1,
+            "distinct seeds should not all produce identical clues"
+        );
+    }
 }
