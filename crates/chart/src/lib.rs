@@ -22,7 +22,7 @@ pub enum GenError {
 }
 
 const MAX_GENERATION_ATTEMPTS: u8 = 20;
-const MIN_ISLAND_COUNT: u8 = 2;
+const MIN_ISLAND_COUNT: u8 = 3;
 const MIN_ISLAND_SIZE: u8 = 1;
 const MAX_ISLAND_SIZE: u8 = 3;
 const MIN_ARCHIPELAGO_RADIUS: u32 = 3;
@@ -62,6 +62,7 @@ struct GeneratedWorld {
     clues: BTreeMap<IslandId, Clue>,
 }
 
+#[derive(Clone, Copy)]
 enum ClueKind {
     Within,
     Beyond,
@@ -158,7 +159,7 @@ impl Chart {
         }
 
         if params.island_count < MIN_ISLAND_COUNT {
-            return Err(InvalidParams("island_count must be at least 2"));
+            return Err(InvalidParams("island_count must be at least 3"));
         }
 
         if params.hull_strength < 1 {
@@ -281,7 +282,12 @@ impl Chart {
         let water_cells: Vec<Cell> = map.water_cells().collect();
         let landmarks = Self::collect_landmarks(&map);
         let target_pool = (usize::from(params.island_count) * 4).max(24);
-        let pool = Self::build_clue_pool(&landmarks, &water_cells, treasure, target_pool, &mut rng);
+        let max_slack = match params.island_count {
+            ..=3 => 0,
+            4..=5 => 1,
+            _ => 2,
+        };
+        let pool = Self::build_clue_pool(&landmarks, &water_cells, treasure, target_pool, max_slack, &mut rng);
         let clues = Self::select_clues(&pool, &water_cells, params.island_count, &mut rng)?;
 
         if !Self::verify_solvability(&map, treasure, &clues, params.island_count) {
@@ -374,14 +380,22 @@ impl Chart {
         true
     }
 
-    fn generate_clue(kind: ClueKind, landmarks: &[Cell], treasure: Cell, rng: &mut StdRng) -> Option<Clue> {
+    fn generate_clue(
+        kind: ClueKind,
+        landmarks: &[Cell],
+        treasure: Cell,
+        max_slack: u32,
+        rng: &mut StdRng,
+    ) -> Option<Clue> {
         match kind {
             ClueKind::Within => {
                 if landmarks.is_empty() {
                     return None;
                 }
                 let centre = landmarks[rng.random_range(0..landmarks.len())];
-                let radius = centre.distance(treasure).saturating_add(rng.random_range(0..3));
+                let radius = centre
+                    .distance(treasure)
+                    .saturating_add(rng.random_range(0..=max_slack));
                 Some(Clue::Within { centre, radius })
             }
             ClueKind::Beyond => {
@@ -392,7 +406,7 @@ impl Chart {
                 let radius = centre
                     .distance(treasure)
                     .checked_sub(1)?
-                    .saturating_sub(rng.random_range(0..3));
+                    .saturating_sub(rng.random_range(0..=max_slack));
                 Some(Clue::Beyond { centre, radius })
             }
             ClueKind::HalfPlane => {
@@ -403,9 +417,9 @@ impl Chart {
                 };
 
                 let bound = if rng.random_bool(0.5) {
-                    Bound::AtMost(coord.saturating_add(rng.random_range(0..3)))
+                    Bound::AtMost(coord.saturating_add(rng.random_range(0..=max_slack).cast_signed()))
                 } else {
-                    Bound::AtLeast(coord.saturating_sub(rng.random_range(0..3)))
+                    Bound::AtLeast(coord.saturating_sub(rng.random_range(0..=max_slack).cast_signed()))
                 };
 
                 Some(Clue::HalfPlane { axis, bound })
@@ -457,6 +471,7 @@ impl Chart {
         water_cells: &[Cell],
         treasure: Cell,
         target_size: usize,
+        max_slack: u32,
         rng: &mut StdRng,
     ) -> Vec<Clue> {
         let mut pool: BTreeSet<Clue> = BTreeSet::new();
@@ -470,7 +485,7 @@ impl Chart {
                 _ => ClueKind::Within,
             };
 
-            if let Some(clue) = Self::generate_clue(kind, landmarks, treasure, rng) {
+            if let Some(clue) = Self::generate_clue(kind, landmarks, treasure, max_slack, rng) {
                 let matches = water_cells.iter().filter(|&&c| clue.holds(c)).count();
                 if matches > 1 && matches < water_cells.len() {
                     pool.insert(clue);
@@ -629,7 +644,7 @@ mod tests {
             .with_archipelago_radius(3)
             .with_vision_range(2)
             .with_bombard_range(2)
-            .with_island_count(2)
+            .with_island_count(3)
             .with_cliff_count(0)
             .with_rock_count(0)
             .with_hull_strength(1)
@@ -645,7 +660,7 @@ mod tests {
             .with_vision_range(0)
             .with_bombard_range(0)
             .with_bombard_damage(0)
-            .with_island_count(2)
+            .with_island_count(3)
             .with_cliff_count(0)
             .with_rock_count(0);
         assert_eq!(Chart::validate_params(&params), Ok(()));
@@ -654,14 +669,14 @@ mod tests {
     #[test]
     fn validate_params_accepts_exact_unreserved_cell_capacity() {
         // Radius 3 has 3 * 3 * 4 + 1 = 37 total cells and 24 reserved corner cells -> 13 unreserved cells.
-        // 2 islands + 5 cliffs + 5 rocks + 1 treasure = 13 required cells.
+        // 3 islands + 5 cliffs + 4 rocks + 1 treasure = 13 required cells.
         let params = Params::default()
             .with_archipelago_radius(3)
             .with_vision_range(2)
             .with_bombard_range(1)
-            .with_island_count(2)
+            .with_island_count(3)
             .with_cliff_count(5)
-            .with_rock_count(5);
+            .with_rock_count(4);
         assert_eq!(Chart::validate_params(&params), Ok(()));
     }
 
@@ -672,7 +687,7 @@ mod tests {
                 .with_archipelago_radius(radius)
                 .with_vision_range(0)
                 .with_bombard_range(0)
-                .with_island_count(2)
+                .with_island_count(3)
                 .with_cliff_count(0)
                 .with_rock_count(0);
             assert_invalid_params(&params);
@@ -731,13 +746,13 @@ mod tests {
 
     #[test]
     fn validate_params_rejects_insufficient_unreserved_cells() {
-        // Radius 3 has 13 unreserved cells; 2 + 6 + 5 + 1 = 14 required cells.
+        // Radius 3 has 13 unreserved cells; 3 + 5 + 5 + 1 = 14 required cells.
         let params = Params::default()
             .with_archipelago_radius(3)
             .with_vision_range(2)
             .with_bombard_range(1)
-            .with_island_count(2)
-            .with_cliff_count(6)
+            .with_island_count(3)
+            .with_cliff_count(5)
             .with_rock_count(5);
         assert_invalid_params(&params);
     }
@@ -1042,7 +1057,7 @@ mod tests {
                 .with_archipelago_radius(4)
                 .with_vision_range(2)
                 .with_bombard_range(1)
-                .with_island_count(2)
+                .with_island_count(3)
                 .with_cliff_count(0)
                 .with_rock_count(2),
             Params::default()
