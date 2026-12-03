@@ -438,6 +438,37 @@ impl Chart {
 
         ret
     }
+
+    fn build_clue_pool(
+        landmarks: &[Cell],
+        water_cells: &[Cell],
+        treasure: Cell,
+        target_size: usize,
+        rng: &mut StdRng,
+    ) -> Vec<Clue> {
+        let mut pool: BTreeSet<Clue> = BTreeSet::new();
+
+        let mut attempts = 0;
+        while pool.len() < target_size && attempts < target_size.saturating_mul(4) {
+            let kind = match rng.random_range(0u8..4) {
+                0 => ClueKind::Beyond,
+                1 => ClueKind::HalfPlane,
+                2 => ClueKind::Nearer,
+                _ => ClueKind::Within,
+            };
+
+            if let Some(clue) = Self::generate_clue(kind, landmarks, treasure, rng) {
+                let matches = water_cells.iter().filter(|&&c| clue.holds(c)).count();
+                if matches > 1 && matches < water_cells.len() {
+                    pool.insert(clue);
+                }
+            }
+
+            attempts += 1;
+        }
+
+        pool.into_iter().collect()
+    }
 }
 
 #[cfg(test)]
