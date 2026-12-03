@@ -7,3 +7,6 @@ description = "Autonomous ship"
 
 [dependencies]
 ap-2026-common-code.workspace = true
+
+[dev-dependencies]
+proptest = "1"
