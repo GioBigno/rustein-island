@@ -469,6 +469,52 @@ impl Chart {
 
         pool.into_iter().collect()
     }
+
+    fn select_clues(
+        pool: &[Clue],
+        water_cells: &[Cell],
+        island_count: u8,
+        rng: &mut StdRng,
+    ) -> Option<BTreeMap<IslandId, Clue>> {
+        if pool.len() < usize::from(island_count) {
+            return None;
+        }
+
+        let mut remaining_cells: Vec<Cell> = water_cells.to_vec();
+        let mut available_clues: Vec<Clue> = pool.to_vec();
+        available_clues.shuffle(rng);
+        let mut selected_clues: Vec<Clue> = Vec::with_capacity(usize::from(island_count));
+
+        for _ in 0..island_count {
+            let chosen_idx = if remaining_cells.len() == 1 {
+                rng.random_range(0..available_clues.len())
+            } else {
+                available_clues
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, clue)| {
+                        let eliminated = remaining_cells.iter().filter(|&&c| !clue.holds(c)).count();
+                        (idx, eliminated)
+                    })
+                    .filter(|&(_, eliminated)| eliminated > 0)
+                    .max_by_key(|&(_, eliminated)| eliminated)?
+                    .0
+            };
+
+            let clue = available_clues.remove(chosen_idx);
+            remaining_cells.retain(|&c| clue.holds(c));
+            selected_clues.push(clue);
+        }
+
+        if remaining_cells.len() != 1 {
+            return None;
+        }
+
+        selected_clues.shuffle(rng);
+
+        let ids = (0..island_count).map(IslandId);
+        Some(ids.zip(selected_clues).collect())
+    }
 }
 
 #[cfg(test)]
