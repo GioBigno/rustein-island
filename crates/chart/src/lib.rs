@@ -515,6 +515,32 @@ impl Chart {
         let ids = (0..island_count).map(IslandId);
         Some(ids.zip(selected_clues).collect())
     }
+
+    fn verify_solvability(
+        map: &DefaultMap,
+        treasure: Cell,
+        clues: &BTreeMap<IslandId, Clue>,
+        island_count: u8,
+    ) -> bool {
+        //Exactly one clue per island
+        if clues.len() != usize::from(island_count) || !(0..island_count).all(|i| clues.contains_key(&IslandId(i))) {
+            return false;
+        }
+
+        //Soundness
+        if !clues.values().all(|clue| clue.holds(treasure)) {
+            return false;
+        }
+
+        //Sufficiency
+        let surviving: Vec<Cell> = map
+            .water_cells()
+            .filter(|&cell| clues.values().all(|clue| clue.holds(cell)))
+            .take(2)
+            .collect();
+
+        surviving == [treasure]
+    }
 }
 
 #[cfg(test)]
