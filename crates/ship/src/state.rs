@@ -1,0 +1,297 @@
+//! What the Ship knows: its own status, the Islands it visited and the cells that may hold the Treasure.
+//!
+//! Only *certain* Clues (given to us by an Island) go through [`ShipState::add_clue`]. Clues from
+//! other Ships or inherited by sinking one are not handled here (main.md §3.2, §5.6).
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use ap_2026_common_code::clues::Clue;
+use ap_2026_common_code::geometry::{Cell, DefaultMap, Map};
+use ap_2026_common_code::shared::{IslandId, Params, Round, Seed, ShipId};
+
+/// Errors returned by [`ShipState`]. Nothing in this module panics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StateError {
+    /// The `ShipId` does not name one of the six corners of the map.
+    InvalidShipId(ShipId),
+    /// Applying the change would leave no candidate cell; the state was left unchanged.
+    Contradiction,
+}
+
+/// Our own status as read from a round's view.
+///
+/// TODO(#11): replace with `views::ShipStatus` once the WG merges it into main.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OwnStatus {
+    /// The cell we are in.
+    pub position: Cell,
+    /// Remaining hull, between 0 and `Params::hull_strength`.
+    pub hull: u32,
+    /// The Island we are moored at, if any.
+    pub moored_at: Option<IslandId>,
+}
+
+/// What we know about one Island we have moored at.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct IslandRecord {
+    /// Every Clue this Island gave us, possibly in different strengths. All of them are true.
+    pub clues: BTreeSet<Clue>,
+    /// The Island said it has nothing more to offer us, so we hold its Clue at full strength.
+    pub full_strength: bool,
+}
+
+/// The Ship's memory for the whole game.
+///
+/// Generic over the map so tests can use a small hand-made sea; the game uses [`DefaultMap`].
+#[derive(Clone, Debug)]
+pub struct ShipState<M: Map = DefaultMap> {
+    id: ShipId,
+    params: Params,
+    map: M,
+    weather_seed: Seed,
+    round: Round,
+    position: Cell,
+    hull: u32,
+    moored_at: Option<IslandId>,
+    islands: BTreeMap<IslandId, IslandRecord>,
+    certain_clues: BTreeSet<Clue>,
+    candidates: BTreeSet<Cell>,
+}
+
+impl<M: Map> ShipState<M> {
+    /// Builds the state from what `Welcome` carries.
+    ///
+    /// The Ship starts on corner `id` (main.md §5.1) with a full hull, and the candidates are every
+    /// cell allowed by main.md §2.3 step 7.
+    ///
+    /// # Errors
+    ///
+    /// [`StateError::InvalidShipId`] if `id` does not name a corner of `map`.
+    pub fn new(id: ShipId, params: Params, map: M, weather_seed: Seed) -> Result<Self, StateError> {
+        todo!()
+    }
+
+    /// Updates position, hull, mooring and round from the opening of round `round`.
+    /// Mooring at an Island records it as visited.
+    pub fn update(&mut self, round: Round, status: OwnStatus) {
+        todo!()
+    }
+
+    /// Adds a certain Clue and removes every candidate it rules out.
+    ///
+    /// # Errors
+    ///
+    /// [`StateError::Contradiction`] if no candidate would survive; the state is left unchanged.
+    pub fn add_clue(&mut self, clue: Clue) -> Result<(), StateError> {
+        todo!()
+    }
+
+    /// Records a Clue given by `island` and applies it with [`Self::add_clue`].
+    ///
+    /// # Errors
+    ///
+    /// The same as [`Self::add_clue`]; on error nothing is recorded.
+    pub fn record_island_clue(&mut self, island: IslandId, clue: Clue) -> Result<(), StateError> {
+        todo!()
+    }
+
+    /// Marks that `island` has nothing more to offer us, so we hold its Clue at full strength.
+    ///
+    /// TODO(#11): call it from the adapter once the `Island` trait says how this is signalled.
+    pub fn mark_full_strength(&mut self, island: IslandId) {
+        todo!()
+    }
+
+    /// Removes `cell` after a `Declare` on it was announced and the game went on (main.md §6.6).
+    ///
+    /// # Errors
+    ///
+    /// [`StateError::Contradiction`] if `cell` is the last candidate; the state is left unchanged.
+    pub fn eliminate_declared(&mut self, cell: Cell) -> Result<(), StateError> {
+        todo!()
+    }
+
+    /// The Treasure's cell, once exactly one candidate is left.
+    #[must_use]
+    pub fn solved_treasure(&self) -> Option<Cell> {
+        todo!()
+    }
+
+    /// Cells that may still hold the Treasure, in `Cell` order.
+    #[must_use]
+    pub fn candidates(&self) -> &BTreeSet<Cell> {
+        &self.candidates
+    }
+
+    /// Every certain Clue we hold.
+    #[must_use]
+    pub fn certain_clues(&self) -> &BTreeSet<Clue> {
+        &self.certain_clues
+    }
+
+    /// The Islands we moored at, by id.
+    #[must_use]
+    pub fn islands(&self) -> &BTreeMap<IslandId, IslandRecord> {
+        &self.islands
+    }
+
+    /// Our id.
+    #[must_use]
+    pub fn id(&self) -> ShipId {
+        self.id
+    }
+
+    /// The rules of this game.
+    #[must_use]
+    pub fn params(&self) -> &Params {
+        &self.params
+    }
+
+    /// The public map.
+    #[must_use]
+    pub fn map(&self) -> &M {
+        &self.map
+    }
+
+    /// Seeds `wind_at`.
+    #[must_use]
+    pub fn weather_seed(&self) -> Seed {
+        self.weather_seed
+    }
+
+    /// The last round we were told about (0 before the first).
+    #[must_use]
+    pub fn round(&self) -> Round {
+        self.round
+    }
+
+    /// Our cell.
+    #[must_use]
+    pub fn position(&self) -> Cell {
+        self.position
+    }
+
+    /// Our remaining hull.
+    #[must_use]
+    pub fn hull(&self) -> u32 {
+        self.hull
+    }
+
+    /// The Island we are moored at, if any.
+    #[must_use]
+    pub fn moored_at(&self) -> Option<IslandId> {
+        self.moored_at
+    }
+}
+
+/// Every cell that may hold the Treasure by the map rules alone (main.md §2.3 step 7): clear water,
+/// not adjacent to land, not a corner nor adjacent to one.
+fn initial_candidates<M: Map>(map: &M) -> BTreeSet<Cell> {
+    let corners = map.corners();
+    map.clear_cells()
+        .filter(|&cell| !cell.neighbours().into_iter().any(|n| map.is_land(n)))
+        .filter(|&cell| corners.iter().all(|&corner| cell.distance(corner) > 1))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ap_2026_common_code::geometry::Terrain;
+    use proptest::prelude::*;
+
+    const RADIUS: u32 = 5;
+    const ORIGIN: Cell = Cell { q: 0, r: 0 };
+
+    /// A radius-`RADIUS` sea of clear water, except for the cells in `special`.
+    fn sea(special: &[(Cell, Terrain)]) -> DefaultMap {
+        let special: BTreeMap<Cell, Terrain> = special.iter().copied().collect();
+        let cells = ORIGIN
+            .disc(RADIUS)
+            .map(|cell| (cell, special.get(&cell).copied().unwrap_or(Terrain::Clear)));
+        DefaultMap::try_new(RADIUS, cells).expect("the disc is a complete map")
+    }
+
+    #[test]
+    fn open_sea_excludes_only_corners_and_their_neighbours() {
+        let map = sea(&[]);
+        let candidates = initial_candidates(&map);
+
+        for corner in map.corners() {
+            for cell in corner.disc(1) {
+                assert!(!candidates.contains(&cell), "{cell:?} is on or next to a corner");
+            }
+        }
+        // 91 cells, minus 6 corners with 3 neighbours each inside the map.
+        assert_eq!(candidates.len(), 91 - 6 * 4);
+    }
+
+    #[test]
+    fn rock_is_excluded_but_its_neighbours_are_not() {
+        let candidates = initial_candidates(&sea(&[(ORIGIN, Terrain::Rock)]));
+
+        assert!(!candidates.contains(&ORIGIN));
+        for neighbour in ORIGIN.neighbours() {
+            assert!(candidates.contains(&neighbour));
+        }
+    }
+
+    #[test]
+    fn land_and_the_cells_next_to_it_are_excluded() {
+        for land in [Terrain::Island(IslandId(0)), Terrain::Cliff] {
+            let candidates = initial_candidates(&sea(&[(ORIGIN, land)]));
+
+            for cell in ORIGIN.disc(1) {
+                assert!(!candidates.contains(&cell), "{cell:?} is on or next to {land:?}");
+            }
+            for cell in ORIGIN.ring(2) {
+                assert!(candidates.contains(&cell), "{cell:?} is two steps from {land:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn sea_without_clear_water_has_no_candidates() {
+        let rocks: Vec<_> = ORIGIN.disc(RADIUS).map(|cell| (cell, Terrain::Rock)).collect();
+
+        assert!(initial_candidates(&sea(&rocks)).is_empty());
+    }
+
+    fn terrain() -> impl Strategy<Value = Terrain> {
+        prop_oneof![
+            6 => Just(Terrain::Clear),
+            1 => Just(Terrain::Rock),
+            1 => Just(Terrain::Cliff),
+            1 => Just(Terrain::Island(IslandId(0))),
+        ]
+    }
+
+    fn random_sea() -> impl Strategy<Value = DefaultMap> {
+        (2..=8_u32).prop_flat_map(|radius| {
+            let cells: Vec<Cell> = ORIGIN.disc(radius).collect();
+            prop::collection::vec(terrain(), cells.len()).prop_map(move |terrains| {
+                DefaultMap::try_new(radius, cells.iter().copied().zip(terrains)).expect("the disc is a complete map")
+            })
+        })
+    }
+
+    proptest! {
+        #[test]
+        fn candidate_if_and_only_if_no_rule_is_broken(map in random_sea()) {
+            let candidates = initial_candidates(&map);
+
+            for cell in ORIGIN.disc(map.radius()) {
+                let clear = map.terrain(cell) == Some(Terrain::Clear);
+                let by_land = cell.neighbours().into_iter().any(|n| map.is_land(n));
+                let by_corner = map.corners().into_iter().any(|c| c.disc(1).any(|n| n == cell));
+
+                prop_assert_eq!(
+                    candidates.contains(&cell),
+                    clear && !by_land && !by_corner,
+                    "wrong answer for {:?}", cell
+                );
+            }
+            prop_assert!(candidates.iter().all(|&cell| map.contains(cell)));
+        }
+    }
+}
