@@ -2,8 +2,7 @@
 #![deny(clippy::pedantic)]
 
 use ap_2026_common_code::clues::{Axis, Bound, Clue};
-use ap_2026_common_code::geometry::{self, Cell, DefaultMap, Map, Terrain};
-use ap_2026_common_code::islandtrait::island::Island;
+use ap_2026_common_code::geometry::{Cell, DefaultMap, Map, Terrain};
 use ap_2026_common_code::shared::{IslandId, Params, Seed};
 use rand::rngs::StdRng;
 use rand::seq::SliceRandom;
@@ -38,6 +37,8 @@ pub struct Chart {
     weather_seed: Seed,
     #[allow(dead_code)]
     treasure_cell: Cell,
+    #[allow(dead_code)]
+    clues: BTreeMap<IslandId, Clue>,
     //fn validate(&self, ship: ShipId, action: &Action) -> Result<Self::ValidatedAction, Rejection>;
 
     //fn apply(&mut self, action: Self::ValidatedAction) -> Vec<Report>;
@@ -57,7 +58,7 @@ pub struct Chart {
 struct GeneratedWorld {
     map: DefaultMap,
     treasure: Cell,
-    // clues: BTreeMap<IslandId, Clue>,
+    clues: BTreeMap<IslandId, Clue>,
 }
 
 enum ClueKind {
@@ -93,6 +94,7 @@ impl Chart {
                     weather_seed,
                     map: world.map,
                     treasure_cell: world.treasure,
+                    clues: world.clues,
                 });
             }
         }
@@ -275,7 +277,17 @@ impl Chart {
         let treasure = Self::select_treasure_cell(&sea, reserved_corners, &mut rng)?;
         let map = DefaultMap::try_new(params.archipelago_radius, sea).ok()?;
 
-        Some(GeneratedWorld { map, treasure })
+        let water_cells: Vec<Cell> = map.water_cells().collect();
+        let landmarks = Self::collect_landmarks(&map);
+        let target_pool = (usize::from(params.island_count) * 4).max(24);
+        let pool = Self::build_clue_pool(&landmarks, &water_cells, treasure, target_pool, &mut rng);
+        let clues = Self::select_clues(&pool, &water_cells, params.island_count, &mut rng)?;
+
+        if !Self::verify_solvability(&map, treasure, &clues, params.island_count) {
+            return None;
+        }
+
+        Some(GeneratedWorld { map, treasure, clues })
     }
 
     fn insert_islands(
