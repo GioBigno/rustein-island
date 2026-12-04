@@ -27,6 +27,8 @@ pub enum StateError {
     Contradiction,
     /// No cell of the map belongs to this Island; the state was left unchanged.
     UnknownIsland(IslandId),
+    /// This Island never gave us a Clue, so we cannot hold one at full strength; the state was left unchanged.
+    NoClueFromIsland(IslandId),
 }
 
 /// Our own status as read from a round's view.
@@ -48,6 +50,9 @@ pub struct IslandRecord {
     /// Every Clue this Island gave us, possibly in different strengths. All of them are true.
     pub clues: BTreeSet<Clue>,
     /// The Island said it has nothing more to offer us, so we hold its Clue at full strength.
+    ///
+    /// TODO: a plain flag does not say *which* of `clues` is the full-strength one. Replace it with
+    /// an `Option<Clue>` if the strategy or the end-of-game ranking ever needs to know.
     pub full_strength: bool,
 }
 
@@ -179,11 +184,28 @@ impl<M: Map> ShipState<M> {
             .any(|cell| self.map.terrain(cell) == Some(Terrain::Island(island)))
     }
 
-    /// Marks that `island` has nothing more to offer us, so we hold its Clue at full strength.
+    /// Marks that `island` has nothing more to offer us, so we hold its Clue at full strength
+    /// (main.md §4.1). Marking it again changes nothing.
     ///
     /// TODO: call it from the adapter once the `Island` trait says how this is signalled.
-    pub fn mark_full_strength(&mut self, island: IslandId) {
-        todo!()
+    ///
+    /// # Errors
+    ///
+    /// - [`StateError::UnknownIsland`] if no cell of the map belongs to `island`.
+    /// - [`StateError::NoClueFromIsland`] if `island` never gave us a Clue.
+    ///
+    /// On error the state is left unchanged.
+    pub fn mark_full_strength(&mut self, island: IslandId) -> Result<(), StateError> {
+        if !self.island_on_map(island) {
+            return Err(StateError::UnknownIsland(island));
+        }
+        match self.islands.get_mut(&island) {
+            Some(record) if !record.clues.is_empty() => {
+                record.full_strength = true;
+                Ok(())
+            }
+            _ => Err(StateError::NoClueFromIsland(island)),
+        }
     }
 
     /// Removes `cell` after a `Declare` on it was announced and the game went on (main.md §6.6):
@@ -783,5 +805,62 @@ mod tests {
         }
 
         assert_eq!(state.solved_treasure(), Some(other));
+    }
+
+    #[test]
+    fn mark_full_strength_after_a_clue_changes_only_the_flag() {
+        let mut state = state_with_island();
+        assert_eq!(state.record_island_clue(ISLAND, beyond(2)), Ok(()));
+        let candidates = state.candidates().clone();
+
+        assert_eq!(state.mark_full_strength(ISLAND), Ok(()));
+
+        assert!(state.islands()[&ISLAND].full_strength);
+        assert_eq!(state.islands()[&ISLAND].clues, BTreeSet::from([beyond(2)]));
+        assert_eq!(state.candidates(), &candidates);
+    }
+
+    #[test]
+    fn mark_full_strength_twice_changes_nothing_the_second_time() {
+        let mut state = state_with_island();
+        assert_eq!(state.record_island_clue(ISLAND, beyond(2)), Ok(()));
+        assert_eq!(state.mark_full_strength(ISLAND), Ok(()));
+        let islands = state.islands().clone();
+
+        assert_eq!(state.mark_full_strength(ISLAND), Ok(()));
+
+        assert_eq!(state.islands(), &islands);
+    }
+
+    #[test]
+    fn mark_full_strength_rejects_a_visited_island_without_clues() {
+        let mut state = state_with_island();
+        assert_eq!(state.update(1, status(ORIGIN, 3, Some(ISLAND))), Ok(()));
+
+        let result = state.mark_full_strength(ISLAND);
+
+        assert_eq!(result, Err(StateError::NoClueFromIsland(ISLAND)));
+        assert_eq!(state.islands()[&ISLAND], IslandRecord::default());
+    }
+
+    #[test]
+    fn mark_full_strength_does_not_record_a_never_visited_island() {
+        let mut state = state_with_island();
+
+        let result = state.mark_full_strength(ISLAND);
+
+        assert_eq!(result, Err(StateError::NoClueFromIsland(ISLAND)));
+        assert!(state.islands().is_empty());
+    }
+
+    #[test]
+    fn mark_full_strength_rejects_an_unknown_island() {
+        let mut state = state_with_island();
+        let unknown = IslandId(7);
+
+        let result = state.mark_full_strength(unknown);
+
+        assert_eq!(result, Err(StateError::UnknownIsland(unknown)));
+        assert!(state.islands().is_empty());
     }
 }
