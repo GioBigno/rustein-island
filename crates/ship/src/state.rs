@@ -9,7 +9,7 @@ use ap_2026_common_code::clues::Clue;
 use ap_2026_common_code::geometry::{Cell, DefaultMap, Map};
 use ap_2026_common_code::shared::{IslandId, Params, Round, Seed, ShipId};
 
-/// Errors returned by [`ShipState`]. Nothing in this module panics.
+/// Errors returned by [`ShipState`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StateError {
     /// The `ShipId` does not name one of the six corners of the map.
@@ -75,8 +75,8 @@ impl<M: Map> ShipState<M> {
     ///
     /// # Errors
     ///
-    /// [`StateError::InvalidShipId`] if `id` does not name a corner of `map`.
-    /// [`StateError::NoCandidates`] if no cell of `map` could hold the Treasure.
+    /// - [`StateError::InvalidShipId`] if `id` does not name a corner of `map`.
+    /// - [`StateError::NoCandidates`] if no cell of `map` could hold the Treasure.
     pub fn new(id: ShipId, params: Params, map: M, weather_seed: Seed) -> Result<Self, StateError> {
         let position = *map
             .corners()
@@ -130,11 +130,22 @@ impl<M: Map> ShipState<M> {
 
     /// Adds a certain Clue and removes every candidate it rules out.
     ///
+    /// # Panics
+    ///
+    /// May panic if `clue` names a cell with coordinates close to the limits of `i32`, as
+    /// [`Clue::holds`] does. Clues given by an Island never do.
+    ///
     /// # Errors
     ///
     /// [`StateError::Contradiction`] if no candidate would survive; the state is left unchanged.
     pub fn add_clue(&mut self, clue: Clue) -> Result<(), StateError> {
-        todo!()
+        if !self.candidates.iter().any(|&cell| clue.holds(cell)) {
+            return Err(StateError::Contradiction);
+        }
+        self.candidates.retain(|&cell| clue.holds(cell));
+        self.certain_clues.insert(clue);
+
+        Ok(())
     }
 
     /// Records a Clue given by `island` and applies it with [`Self::add_clue`].
@@ -165,7 +176,10 @@ impl<M: Map> ShipState<M> {
     /// The Treasure's cell, once exactly one candidate is left.
     #[must_use]
     pub fn solved_treasure(&self) -> Option<Cell> {
-        todo!()
+        match self.candidates.len() {
+            1 => self.candidates.first().copied(),
+            _ => None,
+        }
     }
 
     /// Cells that may still hold the Treasure, in `Cell` order.
@@ -248,6 +262,7 @@ fn initial_candidates<M: Map>(map: &M) -> BTreeSet<Cell> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ap_2026_common_code::clues::{Axis, Bound};
     use ap_2026_common_code::geometry::Terrain;
     use proptest::prelude::*;
 
@@ -469,5 +484,142 @@ mod tests {
         assert_eq!(state.hull(), 3);
         assert_eq!(state.moored_at(), None);
         assert!(state.islands().is_empty());
+    }
+
+    /// The Clue that holds for `cell` alone, among the cells of the sea.
+    fn only(cell: Cell) -> Clue {
+        Clue::Within {
+            centre: cell,
+            radius: 0,
+        }
+    }
+
+    #[test]
+    fn add_clue_keeps_exactly_the_cells_where_the_clue_holds() {
+        let mut state = new_state();
+        let clue = Clue::Within {
+            centre: ORIGIN,
+            radius: 1,
+        };
+
+        assert_eq!(state.add_clue(clue), Ok(()));
+
+        let expected: BTreeSet<Cell> = ORIGIN.disc(1).collect();
+        assert_eq!(state.candidates(), &expected);
+        assert_eq!(state.certain_clues(), &BTreeSet::from([clue]));
+    }
+
+    #[test]
+    fn add_clue_twice_changes_nothing_the_second_time() {
+        let mut state = new_state();
+        let clue = Clue::Beyond {
+            centre: ORIGIN,
+            radius: 2,
+        };
+        assert_eq!(state.add_clue(clue), Ok(()));
+        let after_first = state.candidates().clone();
+
+        assert_eq!(state.add_clue(clue), Ok(()));
+
+        assert_eq!(state.candidates(), &after_first);
+        assert_eq!(state.certain_clues().len(), 1);
+    }
+
+    #[test]
+    fn add_clue_rejects_a_contradiction_and_changes_nothing() {
+        let mut state = new_state();
+        assert_eq!(state.add_clue(only(ORIGIN)), Ok(()));
+        let candidates = state.candidates().clone();
+        let clues = state.certain_clues().clone();
+
+        let result = state.add_clue(only(Cell { q: 1, r: 0 }));
+
+        assert_eq!(result, Err(StateError::Contradiction));
+        assert_eq!(state.candidates(), &candidates);
+        assert_eq!(state.certain_clues(), &clues);
+    }
+
+    #[test]
+    fn treasure_is_unsolved_while_several_cells_remain() {
+        let mut state = new_state();
+        assert_eq!(state.solved_treasure(), None);
+
+        let two_or_more = Clue::Within {
+            centre: ORIGIN,
+            radius: 1,
+        };
+        assert_eq!(state.add_clue(two_or_more), Ok(()));
+
+        assert_eq!(state.solved_treasure(), None);
+    }
+
+    #[test]
+    fn treasure_is_solved_when_one_cell_remains() {
+        let mut state = new_state();
+        let treasure = Cell { q: 1, r: -1 };
+
+        assert_eq!(state.add_clue(only(treasure)), Ok(()));
+
+        assert_eq!(state.solved_treasure(), Some(treasure));
+    }
+
+    fn cell_in_sea() -> impl Strategy<Value = Cell> {
+        prop::sample::select(ORIGIN.disc(RADIUS).collect::<Vec<_>>())
+    }
+
+    fn any_clue() -> impl Strategy<Value = Clue> {
+        let reach = RADIUS.cast_signed();
+        let axis = prop_oneof![Just(Axis::Q), Just(Axis::R), Just(Axis::S)];
+        let bound = prop_oneof![
+            (-reach..=reach).prop_map(Bound::AtLeast),
+            (-reach..=reach).prop_map(Bound::AtMost),
+        ];
+        prop_oneof![
+            (cell_in_sea(), 0..=2 * RADIUS).prop_map(|(centre, radius)| Clue::Within { centre, radius }),
+            (cell_in_sea(), 0..=2 * RADIUS).prop_map(|(centre, radius)| Clue::Beyond { centre, radius }),
+            (axis, bound).prop_map(|(axis, bound)| Clue::HalfPlane { axis, bound }),
+            (cell_in_sea(), cell_in_sea()).prop_map(|(a, b)| Clue::Nearer { a, b }),
+        ]
+    }
+
+    /// A Treasure cell of the open sea, with Clues that are all true of it.
+    fn treasure_and_true_clues() -> impl Strategy<Value = (Cell, Vec<Clue>)> {
+        let cells: Vec<Cell> = initial_candidates(&sea(&[])).into_iter().collect();
+        (prop::sample::select(cells), prop::collection::vec(any_clue(), 0..40)).prop_map(|(treasure, mut clues)| {
+            clues.retain(|clue| clue.holds(treasure));
+            (treasure, clues)
+        })
+    }
+
+    proptest! {
+        #[test]
+        fn true_clues_never_rule_out_the_treasure((treasure, clues) in treasure_and_true_clues()) {
+            let mut state = new_state();
+
+            for clue in clues {
+                prop_assert_eq!(state.add_clue(clue), Ok(()));
+                prop_assert!(state.candidates().contains(&treasure));
+                prop_assert!(state.solved_treasure().is_none_or(|cell| cell == treasure));
+            }
+        }
+
+        #[test]
+        fn order_of_true_clues_does_not_matter(
+            (clues, shuffled) in treasure_and_true_clues()
+                .prop_flat_map(|(_, clues)| (Just(clues.clone()), Just(clues).prop_shuffle()))
+        ) {
+            let mut first = new_state();
+            let mut second = new_state();
+
+            for clue in clues {
+                prop_assert_eq!(first.add_clue(clue), Ok(()));
+            }
+            for clue in shuffled {
+                prop_assert_eq!(second.add_clue(clue), Ok(()));
+            }
+
+            prop_assert_eq!(first.candidates(), second.candidates());
+            prop_assert_eq!(first.certain_clues(), second.certain_clues());
+        }
     }
 }
