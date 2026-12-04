@@ -14,13 +14,22 @@ use ap_2026_common_code::shared::{IslandId, Params, Round, Seed, ShipId};
 pub enum StateError {
     /// The `ShipId` does not name one of the six corners of the map.
     InvalidShipId(ShipId),
+    /// The map leaves no cell where the Treasure could lie (main.md §2.3 step 7).
+    NoCandidates,
+    /// A view for a round older than the last one we were told about; the state was left unchanged.
+    StaleRound {
+        /// The round we already know about.
+        current: Round,
+        /// The older round the view was for.
+        got: Round,
+    },
     /// Applying the change would leave no candidate cell; the state was left unchanged.
     Contradiction,
 }
 
 /// Our own status as read from a round's view.
 ///
-/// TODO(#11): replace with `views::ShipStatus` once the WG merges it into main.
+/// TODO: replace with `views::ShipStatus` once the WG merges it into main.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OwnStatus {
     /// The cell we are in.
@@ -67,14 +76,56 @@ impl<M: Map> ShipState<M> {
     /// # Errors
     ///
     /// [`StateError::InvalidShipId`] if `id` does not name a corner of `map`.
+    /// [`StateError::NoCandidates`] if no cell of `map` could hold the Treasure.
     pub fn new(id: ShipId, params: Params, map: M, weather_seed: Seed) -> Result<Self, StateError> {
-        todo!()
+        let position = *map
+            .corners()
+            .get(usize::from(id.0))
+            .ok_or(StateError::InvalidShipId(id))?;
+        let candidates = initial_candidates(&map);
+        if candidates.is_empty() {
+            return Err(StateError::NoCandidates);
+        }
+        Ok(Self {
+            id,
+            params,
+            map,
+            weather_seed,
+            round: 0,
+            position,
+            hull: params.hull_strength,
+            moored_at: None,
+            islands: BTreeMap::new(),
+            certain_clues: BTreeSet::new(),
+            candidates,
+        })
     }
 
-    /// Updates position, hull, mooring and round from the opening of round `round`.
-    /// Mooring at an Island records it as visited.
-    pub fn update(&mut self, round: Round, status: OwnStatus) {
-        todo!()
+    /// Copies round, position, hull and mooring from a view of round `round`.
+    /// A view for the current round is accepted again. Values are stored as they arrive:
+    /// checking them is the Chart's job, not ours.
+    ///
+    /// Being moored at an Island records it as visited in [`Self::islands`], even before it gives us a Clue.
+    ///
+    /// # Errors
+    ///
+    /// [`StateError::StaleRound`] if `round` is older than [`Self::round`]; the state is left
+    /// unchanged.
+    pub fn update(&mut self, round: Round, status: OwnStatus) -> Result<(), StateError> {
+        if round < self.round {
+            return Err(StateError::StaleRound {
+                current: self.round,
+                got: round,
+            });
+        }
+        self.round = round;
+        self.position = status.position;
+        self.hull = status.hull;
+        self.moored_at = status.moored_at;
+        if let Some(island) = status.moored_at {
+            self.islands.entry(island).or_default();
+        }
+        Ok(())
     }
 
     /// Adds a certain Clue and removes every candidate it rules out.
@@ -97,7 +148,7 @@ impl<M: Map> ShipState<M> {
 
     /// Marks that `island` has nothing more to offer us, so we hold its Clue at full strength.
     ///
-    /// TODO(#11): call it from the adapter once the `Island` trait says how this is signalled.
+    /// TODO: call it from the adapter once the `Island` trait says how this is signalled.
     pub fn mark_full_strength(&mut self, island: IslandId) {
         todo!()
     }
@@ -293,5 +344,130 @@ mod tests {
             }
             prop_assert!(candidates.iter().all(|&cell| map.contains(cell)));
         }
+    }
+
+    const SEED: Seed = 7;
+
+    fn new_state() -> ShipState {
+        ShipState::new(ShipId(0), Params::default(), sea(&[]), SEED).expect("valid setup")
+    }
+
+    fn status(position: Cell, hull: u32, moored_at: Option<IslandId>) -> OwnStatus {
+        OwnStatus {
+            position,
+            hull,
+            moored_at,
+        }
+    }
+
+    #[test]
+    fn new_places_each_ship_on_its_corner() {
+        let map = sea(&[]);
+        for (id, corner) in ShipId::ALL.into_iter().zip(map.corners()) {
+            let state = ShipState::new(id, Params::default(), map.clone(), SEED).expect("valid id");
+
+            assert_eq!(state.id(), id);
+            assert_eq!(state.position(), corner);
+        }
+    }
+
+    #[test]
+    fn new_takes_its_initial_values_from_the_arguments() {
+        let params = Params::default().with_hull_strength(9);
+        let map = sea(&[(ORIGIN, Terrain::Rock)]);
+        let state = ShipState::new(ShipId(0), params, map.clone(), SEED).expect("valid setup");
+
+        assert_eq!(state.params(), &params);
+        assert_eq!(state.map(), &map);
+        assert_eq!(state.weather_seed(), SEED);
+        assert_eq!(state.hull(), 9);
+        assert_eq!(state.round(), 0);
+        assert_eq!(state.moored_at(), None);
+        assert!(state.islands().is_empty());
+        assert!(state.certain_clues().is_empty());
+        assert_eq!(state.candidates(), &initial_candidates(&map));
+    }
+
+    #[test]
+    fn new_rejects_an_id_without_a_corner() {
+        for id in [ShipId(6), ShipId(u8::MAX)] {
+            let result = ShipState::new(id, Params::default(), sea(&[]), SEED);
+
+            assert!(matches!(result, Err(StateError::InvalidShipId(got)) if got == id));
+        }
+    }
+
+    #[test]
+    fn new_rejects_a_map_without_candidates() {
+        let rocks: Vec<_> = ORIGIN.disc(RADIUS).map(|cell| (cell, Terrain::Rock)).collect();
+        let result = ShipState::new(ShipId(0), Params::default(), sea(&rocks), SEED);
+
+        assert!(matches!(result, Err(StateError::NoCandidates)));
+    }
+
+    #[test]
+    fn update_copies_the_view() {
+        let mut state = new_state();
+        let island = IslandId(2);
+
+        assert_eq!(state.update(4, status(ORIGIN, 1, Some(island))), Ok(()));
+
+        assert_eq!(state.round(), 4);
+        assert_eq!(state.position(), ORIGIN);
+        assert_eq!(state.hull(), 1);
+        assert_eq!(state.moored_at(), Some(island));
+    }
+
+    #[test]
+    fn update_records_a_visit_only_when_moored() {
+        let mut state = new_state();
+
+        assert_eq!(state.update(1, status(ORIGIN, 3, None)), Ok(()));
+        assert!(state.islands().is_empty());
+
+        assert_eq!(state.update(2, status(ORIGIN, 3, Some(IslandId(2)))), Ok(()));
+        assert_eq!(state.islands().len(), 1);
+        assert_eq!(state.islands().get(&IslandId(2)), Some(&IslandRecord::default()));
+    }
+
+    #[test]
+    fn update_keeps_the_record_when_leaving_and_coming_back() {
+        let mut state = new_state();
+        let island = IslandId(2);
+        assert_eq!(state.update(1, status(ORIGIN, 3, Some(island))), Ok(()));
+        state.islands.get_mut(&island).expect("visited").full_strength = true;
+
+        assert_eq!(state.update(2, status(ORIGIN, 3, None)), Ok(()));
+        assert_eq!(state.moored_at(), None);
+        assert!(state.islands()[&island].full_strength);
+
+        assert_eq!(state.update(3, status(ORIGIN, 3, Some(island))), Ok(()));
+        assert!(state.islands()[&island].full_strength);
+    }
+
+    #[test]
+    fn update_accepts_the_current_round_again() {
+        let mut state = new_state();
+        assert_eq!(state.update(5, status(ORIGIN, 3, None)), Ok(()));
+
+        assert_eq!(state.update(5, status(ORIGIN, 2, None)), Ok(()));
+
+        assert_eq!(state.hull(), 2);
+    }
+
+    #[test]
+    fn update_rejects_an_older_round_and_changes_nothing() {
+        let mut state = new_state();
+        assert_eq!(state.update(5, status(ORIGIN, 3, None)), Ok(()));
+        let position = Cell { q: 1, r: 0 };
+
+        let result = state.update(4, status(position, 1, Some(IslandId(2))));
+
+        assert_eq!(result, Err(StateError::StaleRound { current: 5, got: 4 }));
+        assert_eq!(state.round(), 5);
+        assert_eq!(state.position(), ORIGIN);
+        assert_eq!(state.hull(), 3);
+        assert_eq!(state.moored_at(), None);
+        assert!(state.islands().is_empty());
     }
 }
