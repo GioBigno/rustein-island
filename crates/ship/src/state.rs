@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ap_2026_common_code::clues::Clue;
-use ap_2026_common_code::geometry::{Cell, DefaultMap, Map};
+use ap_2026_common_code::geometry::{Cell, DefaultMap, Map, Terrain};
 use ap_2026_common_code::shared::{IslandId, Params, Round, Seed, ShipId};
 
 /// Errors returned by [`ShipState`].
@@ -25,6 +25,8 @@ pub enum StateError {
     },
     /// Applying the change would leave no candidate cell; the state was left unchanged.
     Contradiction,
+    /// No cell of the map belongs to this Island; the state was left unchanged.
+    UnknownIsland(IslandId),
 }
 
 /// Our own status as read from a round's view.
@@ -148,13 +150,33 @@ impl<M: Map> ShipState<M> {
         Ok(())
     }
 
-    /// Records a Clue given by `island` and applies it with [`Self::add_clue`].
+    /// Applies a Clue given by `island` with [`Self::add_clue`] and keeps it in that Island's record.
+    ///
+    /// # Panics
+    ///
+    /// The same as [`Self::add_clue`].
     ///
     /// # Errors
     ///
-    /// The same as [`Self::add_clue`]; on error nothing is recorded.
+    /// - [`StateError::UnknownIsland`] if no cell of the map belongs to `island`.
+    /// - [`StateError::Contradiction`] as in [`Self::add_clue`].
+    ///
+    /// On error nothing is recorded and the candidates are unchanged.
     pub fn record_island_clue(&mut self, island: IslandId, clue: Clue) -> Result<(), StateError> {
-        todo!()
+        if !self.island_on_map(island) {
+            return Err(StateError::UnknownIsland(island));
+        }
+        self.add_clue(clue)?;
+        self.islands.entry(island).or_default().clues.insert(clue);
+
+        Ok(())
+    }
+
+    /// Whether any cell of the map belongs to `island`.
+    fn island_on_map(&self, island: IslandId) -> bool {
+        Cell { q: 0, r: 0 }
+            .disc(self.map.radius())
+            .any(|cell| self.map.terrain(cell) == Some(Terrain::Island(island)))
     }
 
     /// Marks that `island` has nothing more to offer us, so we hold its Clue at full strength.
@@ -263,7 +285,6 @@ fn initial_candidates<M: Map>(map: &M) -> BTreeSet<Cell> {
 mod tests {
     use super::*;
     use ap_2026_common_code::clues::{Axis, Bound};
-    use ap_2026_common_code::geometry::Terrain;
     use proptest::prelude::*;
 
     const RADIUS: u32 = 5;
@@ -621,5 +642,77 @@ mod tests {
             prop_assert_eq!(first.candidates(), second.candidates());
             prop_assert_eq!(first.certain_clues(), second.certain_clues());
         }
+    }
+
+    const ISLAND: IslandId = IslandId(2);
+
+    /// A state on a sea whose only land is `ISLAND`, in the centre.
+    fn state_with_island() -> ShipState {
+        let map = sea(&[(ORIGIN, Terrain::Island(ISLAND))]);
+        ShipState::new(ShipId(0), Params::default(), map, SEED).expect("valid setup")
+    }
+
+    fn beyond(radius: u32) -> Clue {
+        Clue::Beyond { centre: ORIGIN, radius }
+    }
+
+    #[test]
+    fn record_island_clue_stores_the_clue_and_filters() {
+        let mut state = state_with_island();
+
+        assert_eq!(state.record_island_clue(ISLAND, beyond(2)), Ok(()));
+
+        assert_eq!(state.islands()[&ISLAND].clues, BTreeSet::from([beyond(2)]));
+        assert!(!state.islands()[&ISLAND].full_strength);
+        assert_eq!(state.certain_clues(), &BTreeSet::from([beyond(2)]));
+        assert!(state.candidates().iter().all(|&cell| beyond(2).holds(cell)));
+    }
+
+    #[test]
+    fn record_island_clue_keeps_every_clue_of_an_island() {
+        let mut state = state_with_island();
+
+        assert_eq!(state.record_island_clue(ISLAND, beyond(2)), Ok(()));
+        assert_eq!(state.record_island_clue(ISLAND, beyond(3)), Ok(()));
+
+        assert_eq!(state.islands()[&ISLAND].clues, BTreeSet::from([beyond(2), beyond(3)]));
+    }
+
+    #[test]
+    fn record_island_clue_keeps_the_existing_record() {
+        let mut state = state_with_island();
+        state.islands.entry(ISLAND).or_default().full_strength = true;
+
+        assert_eq!(state.record_island_clue(ISLAND, beyond(2)), Ok(()));
+
+        assert!(state.islands()[&ISLAND].full_strength);
+    }
+
+    #[test]
+    fn record_island_clue_rejects_an_unknown_island_and_changes_nothing() {
+        let mut state = state_with_island();
+        let candidates = state.candidates().clone();
+        let unknown = IslandId(7);
+
+        let result = state.record_island_clue(unknown, beyond(2));
+
+        assert_eq!(result, Err(StateError::UnknownIsland(unknown)));
+        assert_eq!(state.candidates(), &candidates);
+        assert!(state.certain_clues().is_empty());
+        assert!(state.islands().is_empty());
+    }
+
+    #[test]
+    fn record_island_clue_records_nothing_on_a_contradiction() {
+        let mut state = state_with_island();
+        let candidates = state.candidates().clone();
+
+        // The Treasure cannot be on the Island itself.
+        let result = state.record_island_clue(ISLAND, only(ORIGIN));
+
+        assert_eq!(result, Err(StateError::Contradiction));
+        assert_eq!(state.candidates(), &candidates);
+        assert!(state.certain_clues().is_empty());
+        assert!(state.islands().is_empty());
     }
 }
