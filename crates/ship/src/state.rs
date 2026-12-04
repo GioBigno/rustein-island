@@ -186,13 +186,24 @@ impl<M: Map> ShipState<M> {
         todo!()
     }
 
-    /// Removes `cell` after a `Declare` on it was announced and the game went on (main.md §6.6).
+    /// Removes `cell` after a `Declare` on it was announced and the game went on (main.md §6.6):
+    /// a correct declaration ends the game, so this one was wrong. Our own wrong `Declare` counts too.
+    ///
+    /// A cell that is not a candidate is ignored: we had already ruled it out ourselves.
+    ///
+    /// TODO: remember who declared which cell, once the WG fixes the `Declare` event; a rival's
+    /// declaration shows where it believes the Treasure is.
     ///
     /// # Errors
     ///
     /// [`StateError::Contradiction`] if `cell` is the last candidate; the state is left unchanged.
     pub fn eliminate_declared(&mut self, cell: Cell) -> Result<(), StateError> {
-        todo!()
+        if self.solved_treasure() == Some(cell) {
+            return Err(StateError::Contradiction);
+        }
+        self.candidates.remove(&cell);
+
+        Ok(())
     }
 
     /// The Treasure's cell, once exactly one candidate is left.
@@ -714,5 +725,63 @@ mod tests {
         assert_eq!(state.candidates(), &candidates);
         assert!(state.certain_clues().is_empty());
         assert!(state.islands().is_empty());
+    }
+
+    #[test]
+    fn eliminate_declared_removes_only_that_cell() {
+        let mut state = new_state();
+        let mut expected = state.candidates().clone();
+        assert!(expected.remove(&ORIGIN));
+
+        assert_eq!(state.eliminate_declared(ORIGIN), Ok(()));
+
+        assert_eq!(state.candidates(), &expected);
+        assert!(state.certain_clues().is_empty());
+    }
+
+    #[test]
+    fn eliminate_declared_ignores_a_cell_that_is_not_a_candidate() {
+        let mut state = new_state();
+        let corner = state.position();
+        let off_map = Cell {
+            q: RADIUS.cast_signed() + 1,
+            r: 0,
+        };
+        let candidates = state.candidates().clone();
+
+        for cell in [corner, off_map] {
+            assert_eq!(state.eliminate_declared(cell), Ok(()));
+        }
+
+        assert_eq!(state.candidates(), &candidates);
+    }
+
+    #[test]
+    fn eliminate_declared_refuses_the_last_candidate() {
+        let mut state = new_state();
+        assert_eq!(state.add_clue(only(ORIGIN)), Ok(()));
+
+        let result = state.eliminate_declared(ORIGIN);
+
+        assert_eq!(result, Err(StateError::Contradiction));
+        assert_eq!(state.solved_treasure(), Some(ORIGIN));
+    }
+
+    #[test]
+    fn eliminate_declared_can_solve_the_treasure() {
+        let mut state = new_state();
+        let other = Cell { q: 1, r: 0 };
+        let two_cells = Clue::Within {
+            centre: ORIGIN,
+            radius: 1,
+        };
+        assert_eq!(state.add_clue(two_cells), Ok(()));
+
+        for cell in ORIGIN.disc(1).filter(|&cell| cell != other) {
+            assert_eq!(state.solved_treasure(), None);
+            assert_eq!(state.eliminate_declared(cell), Ok(()));
+        }
+
+        assert_eq!(state.solved_treasure(), Some(other));
     }
 }
