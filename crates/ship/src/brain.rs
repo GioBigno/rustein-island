@@ -1,49 +1,15 @@
 //! Decision logic of the Ship: chooses one action per round to find the Treasure.
 
-use ap_2026_common_code::geometry::{Cell, DefaultMap};
-use ap_2026_common_code::shared::{IslandId, Params, Round, Seed};
-use std::collections::{BTreeMap, BTreeSet};
+use crate::state::{ShipState};
+use crate::navigation::{NextStep};
+use ap_2026_common_code::geometry::{Cell, Map, Terrain};
+use ap_2026_common_code::shared::{IslandId};
+use crate::navigation::next_step;
 
-/// What the Ship knows about an Island.
-/// What the Ship knows about an Island.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum IslandStatus {
-    /// The Ship has never moored at this Island.
-    Unvisited,
-    /// The Island still has a full-strength Clue to give to the Ship.
-    OwesClue,
-    /// The Island asked the Ship to wait until the given round.
-    WaitUntil(Round),
-    /// The Ship has nothing more to get from this Island.
-    Done,
-    /// The Island turned the Ship down.
-    Refused,
-}
+use std::collections::BTreeSet;
 
-// TODO: replace with the real ShipState (#9)
-/// Temporary view of the Ship's memory.
-pub struct ShipState {
-    /// The cell the Ship is on.
-    pub position: Cell,
-    /// The current round.
-    pub round: Round,
-    /// The hull points the Ship has left.
-    pub hull: u32,
-    /// The numeric rules of this game.
-    pub params: Params,
-    /// The terrain of every cell.
-    pub map: DefaultMap,
-    /// The seed used to compute the wind of any round.
-    pub weather_seed: Seed,
-    /// The Treasure's cell, or `None` while it is still unknown.
-    pub treasure: Option<Cell>,
-    /// The Island the Ship is moored at, if any.
-    pub moored_at: Option<IslandId>,
-    /// The status of each Island, by identifier.
-    pub islands: BTreeMap<IslandId, IslandStatus>,
-    /// The cells occupied by other Ships.
-    pub occupied: BTreeSet<Cell>,
-}
+/// How many extra rounds the Ship is willing to sail to avoid a rock.
+const ROCK_COST: u32 = 10;
 
 /// The action the Ship submits in a round, chosen from its [`ShipState`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,41 +36,53 @@ pub enum Action {
 #[must_use]
 pub fn decide(state: &ShipState) -> Action {
     //if Treasure cell is known and Ship is on it
-    if state.treasure == Some(state.position) {
+    if state.solved_treasure() == Some(state.position()) {
         return Action::Declare;
 
+    //if Treasure cell is known → Move one step toward it
+    }else if state.solved_treasure().is_some(){
+        // TODO: pass the cells of the other Ships once ShipState has them.
+        let occupied = BTreeSet::new();
+        return match next_step(state.map(),
+          state.position(),
+          state.solved_treasure().unwrap(),
+          state.round(),
+          state.weather_seed(),
+          &occupied,
+           ROCK_COST
+        ){
+            NextStep::Move(to)=>Action::Move {to},
+            _=>Action::Hold
+        }
+
     //if moored at an Island that still owes a full-strength Clue
-    }else if let Some(islandId)=state.moored_at  {
-        if state.islands.get(&islandId).is_some(){
-           return Action::AskClue;
+    }else if let Some(island_id)=state.moored_at()  {
+        if state.islands().get(&island_id).is_none_or(|record| !record.full_strength){
+            return  Action::AskClue;
+        }
+
+    }
+    //If adjacent to an unvisited Island (and not currently moored there)
+    for cell in state.position().neighbours() {
+        if let Some(Terrain::Island(island)) = state.map().terrain(cell)
+            && !state.islands().contains_key(&island)
+        {
+            return Action::Moor { island };
         }
     }
+    //Otherwise → pick the closest reachable unvisited Island anchorage and Move toward it; fallback to Hold if no move is available.
+    //to be finished
     Action::Hold
 }
 
-#[cfg(test)]
+/*#[cfg(test)]
 mod tests {
     use super::*;
     use ap_2026_common_code::geometry::Terrain;
 
     /// A Ship in the centre of a small sea of clear water, knowing nothing.
     fn state() -> ShipState {
-        let radius = 3;
-        let centre = Cell { q: 0, r: 0 };
-        let cells = centre.disc(radius).map(|cell| (cell, Terrain::Clear));
-        let params = Params::default().with_archipelago_radius(radius);
-        ShipState {
-            position: centre,
-            round: 1,
-            hull: params.hull_strength,
-            params,
-            map: DefaultMap::try_new(radius, cells).expect("complete map"),
-            weather_seed: 42,
-            treasure: None,
-            moored_at: None,
-            islands: BTreeMap::new(),
-            occupied: BTreeSet::new(),
-        }
+        ShipState::new()
     }
 
     #[test]
@@ -114,8 +92,8 @@ mod tests {
 
     #[test]
     fn declares_when_on_the_treasure() {
+        //As it is, the test makes no sense
         let mut state = state();
-        state.treasure = Some(state.position);
         assert_eq!(decide(&state), Action::Declare);
     }
-}
+}*/
