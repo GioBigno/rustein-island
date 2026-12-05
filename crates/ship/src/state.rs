@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ap_2026_common_code::clues::Clue;
-use ap_2026_common_code::geometry::{Cell, DefaultMap, Map, Terrain};
+use ap_2026_common_code::geometry::{Cell, DefaultMap, Map};
 use ap_2026_common_code::shared::{IslandId, Params, Round, Seed, ShipId};
 
 /// Errors returned by [`ShipState`].
@@ -25,10 +25,6 @@ pub enum StateError {
     },
     /// Applying the change would leave no candidate cell; the state was left unchanged.
     Contradiction,
-    /// No cell of the map belongs to this Island; the state was left unchanged.
-    UnknownIsland(IslandId),
-    /// This Island never gave us a Clue, so we cannot hold one at full strength; the state was left unchanged.
-    NoClueFromIsland(IslandId),
 }
 
 /// Our own status as read from a round's view.
@@ -163,49 +159,24 @@ impl<M: Map> ShipState<M> {
     ///
     /// # Errors
     ///
-    /// - [`StateError::UnknownIsland`] if no cell of the map belongs to `island`.
     /// - [`StateError::Contradiction`] as in [`Self::add_clue`].
     ///
     /// On error nothing is recorded and the candidates are unchanged.
     pub fn record_island_clue(&mut self, island: IslandId, clue: Clue) -> Result<(), StateError> {
-        if !self.island_on_map(island) {
-            return Err(StateError::UnknownIsland(island));
-        }
         self.add_clue(clue)?;
         self.islands.entry(island).or_default().clues.insert(clue);
 
         Ok(())
     }
 
-    /// Whether any cell of the map belongs to `island`.
-    fn island_on_map(&self, island: IslandId) -> bool {
-        Cell { q: 0, r: 0 }
-            .disc(self.map.radius())
-            .any(|cell| self.map.terrain(cell) == Some(Terrain::Island(island)))
-    }
-
     /// Marks that `island` has nothing more to offer us, so we hold its Clue at full strength
     /// (main.md §4.1). Marking it again changes nothing.
     ///
-    /// TODO: call it from the adapter once the `Island` trait says how this is signalled.
+    /// The Island is trusted, as in [`Self::update`]: a record is created if missing, even without Clues.
     ///
-    /// # Errors
-    ///
-    /// - [`StateError::UnknownIsland`] if no cell of the map belongs to `island`.
-    /// - [`StateError::NoClueFromIsland`] if `island` never gave us a Clue.
-    ///
-    /// On error the state is left unchanged.
-    pub fn mark_full_strength(&mut self, island: IslandId) -> Result<(), StateError> {
-        if !self.island_on_map(island) {
-            return Err(StateError::UnknownIsland(island));
-        }
-        match self.islands.get_mut(&island) {
-            Some(record) if !record.clues.is_empty() => {
-                record.full_strength = true;
-                Ok(())
-            }
-            _ => Err(StateError::NoClueFromIsland(island)),
-        }
+    /// TODO: call it from the adapter on `IslandResponse::NothingMore`.
+    pub fn mark_full_strength(&mut self, island: IslandId) {
+        self.islands.entry(island).or_default().full_strength = true;
     }
 
     /// Removes `cell` after a `Declare` on it was announced and the game went on (main.md §6.6):
@@ -318,6 +289,7 @@ fn initial_candidates<M: Map>(map: &M) -> BTreeSet<Cell> {
 mod tests {
     use super::*;
     use ap_2026_common_code::clues::{Axis, Bound};
+    use ap_2026_common_code::geometry::Terrain;
     use proptest::prelude::*;
 
     const RADIUS: u32 = 5;
@@ -504,7 +476,7 @@ mod tests {
         let mut state = new_state();
         let island = IslandId(2);
         assert_eq!(state.update(1, status(ORIGIN, 3, Some(island))), Ok(()));
-        state.islands.get_mut(&island).expect("visited").full_strength = true;
+        state.mark_full_strength(island);
 
         assert_eq!(state.update(2, status(ORIGIN, 3, None)), Ok(()));
         assert_eq!(state.moored_at(), None);
@@ -714,25 +686,11 @@ mod tests {
     #[test]
     fn record_island_clue_keeps_the_existing_record() {
         let mut state = state_with_island();
-        state.islands.entry(ISLAND).or_default().full_strength = true;
+        state.mark_full_strength(ISLAND);
 
         assert_eq!(state.record_island_clue(ISLAND, beyond(2)), Ok(()));
 
         assert!(state.islands()[&ISLAND].full_strength);
-    }
-
-    #[test]
-    fn record_island_clue_rejects_an_unknown_island_and_changes_nothing() {
-        let mut state = state_with_island();
-        let candidates = state.candidates().clone();
-        let unknown = IslandId(7);
-
-        let result = state.record_island_clue(unknown, beyond(2));
-
-        assert_eq!(result, Err(StateError::UnknownIsland(unknown)));
-        assert_eq!(state.candidates(), &candidates);
-        assert!(state.certain_clues().is_empty());
-        assert!(state.islands().is_empty());
     }
 
     #[test]
@@ -813,7 +771,7 @@ mod tests {
         assert_eq!(state.record_island_clue(ISLAND, beyond(2)), Ok(()));
         let candidates = state.candidates().clone();
 
-        assert_eq!(state.mark_full_strength(ISLAND), Ok(()));
+        state.mark_full_strength(ISLAND);
 
         assert!(state.islands()[&ISLAND].full_strength);
         assert_eq!(state.islands()[&ISLAND].clues, BTreeSet::from([beyond(2)]));
@@ -824,43 +782,36 @@ mod tests {
     fn mark_full_strength_twice_changes_nothing_the_second_time() {
         let mut state = state_with_island();
         assert_eq!(state.record_island_clue(ISLAND, beyond(2)), Ok(()));
-        assert_eq!(state.mark_full_strength(ISLAND), Ok(()));
+        state.mark_full_strength(ISLAND);
         let islands = state.islands().clone();
 
-        assert_eq!(state.mark_full_strength(ISLAND), Ok(()));
+        state.mark_full_strength(ISLAND);
 
-        assert_eq!(state.islands(), &islands);
+        assert_eq!(state.islands(), &islands);  
     }
 
     #[test]
-    fn mark_full_strength_rejects_a_visited_island_without_clues() {
+    fn mark_full_strength_marks_a_visited_island_without_clues() {
         let mut state = state_with_island();
         assert_eq!(state.update(1, status(ORIGIN, 3, Some(ISLAND))), Ok(()));
 
-        let result = state.mark_full_strength(ISLAND);
-
-        assert_eq!(result, Err(StateError::NoClueFromIsland(ISLAND)));
-        assert_eq!(state.islands()[&ISLAND], IslandRecord::default());
+        state.mark_full_strength(ISLAND);
+        assert!(state.islands()[&ISLAND].full_strength);
+        assert!(state.islands()[&ISLAND].clues.is_empty());
     }
 
     #[test]
-    fn mark_full_strength_does_not_record_a_never_visited_island() {
+    fn mark_full_strength_records_a_never_visited_island() {
         let mut state = state_with_island();
+        let candidates = state.candidates().clone();
 
-        let result = state.mark_full_strength(ISLAND);
+        state.mark_full_strength(ISLAND);
 
-        assert_eq!(result, Err(StateError::NoClueFromIsland(ISLAND)));
-        assert!(state.islands().is_empty());
-    }
-
-    #[test]
-    fn mark_full_strength_rejects_an_unknown_island() {
-        let mut state = state_with_island();
-        let unknown = IslandId(7);
-
-        let result = state.mark_full_strength(unknown);
-
-        assert_eq!(result, Err(StateError::UnknownIsland(unknown)));
-        assert!(state.islands().is_empty());
+        let expected = IslandRecord {
+            clues: BTreeSet::new(),
+            full_strength: true,
+        };
+        assert_eq!(state.islands(), &BTreeMap::from([(ISLAND, expected)]));
+        assert_eq!(state.candidates(), &candidates);
     }
 }
