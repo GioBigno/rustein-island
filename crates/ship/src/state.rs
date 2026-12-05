@@ -93,6 +93,11 @@ impl<M: Map> ShipState<M> {
     /// The Ship starts on corner `id` (main.md §5.1) with a full hull, and the candidates are every
     /// cell allowed by main.md §2.3 step 7.
     ///
+    /// # Panics
+    ///
+    /// May panic if the radius of `map` breaks the contract of [`Map::radius`], as
+    /// [`Map::corners`] and [`Map::clear_cells`] do.
+    ///
     /// # Errors
     ///
     /// - [`StateError::InvalidShipId`] if `id` does not name a corner of `map`.
@@ -768,11 +773,11 @@ mod tests {
     fn eliminate_declared_can_solve_the_treasure() {
         let mut state = new_state();
         let other = Cell { q: 1, r: 0 };
-        let two_cells = Clue::Within {
+        let neighbourhood = Clue::Within {
             centre: ORIGIN,
             radius: 1,
         };
-        assert_eq!(state.add_clue(two_cells), Ok(()));
+        assert_eq!(state.add_clue(neighbourhood), Ok(()));
 
         for cell in ORIGIN.disc(1).filter(|&cell| cell != other) {
             assert_eq!(state.solved_treasure(), None);
