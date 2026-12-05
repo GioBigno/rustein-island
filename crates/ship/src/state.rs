@@ -4,6 +4,8 @@
 //! other Ships or inherited by sinking one are not handled here (main.md §3.2, §5.6).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::error::Error;
+use std::fmt;
 
 use ap_2026_common_code::clues::Clue;
 use ap_2026_common_code::geometry::{Cell, DefaultMap, Map};
@@ -26,6 +28,21 @@ pub enum StateError {
     /// Applying the change would leave no candidate cell; the state was left unchanged.
     Contradiction,
 }
+
+impl fmt::Display for StateError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidShipId(id) => write!(f, "ship id {} does not name a corner of the map", id.0),
+            Self::NoCandidates => write!(f, "no cell of the map could hold the Treasure"),
+            Self::StaleRound { current, got } => {
+                write!(f, "view for round {got} is older than the current round {current}")
+            }
+            Self::Contradiction => write!(f, "the change would leave no candidate cell"),
+        }
+    }
+}
+
+impl Error for StateError {}
 
 /// Our own status as read from a round's view.
 ///
@@ -787,7 +804,7 @@ mod tests {
 
         state.mark_full_strength(ISLAND);
 
-        assert_eq!(state.islands(), &islands);  
+        assert_eq!(state.islands(), &islands);
     }
 
     #[test]
@@ -813,5 +830,32 @@ mod tests {
         };
         assert_eq!(state.islands(), &BTreeMap::from([(ISLAND, expected)]));
         assert_eq!(state.candidates(), &candidates);
+    }
+
+    #[test]
+    fn error_messages_carry_the_values_of_their_variant() {
+        let invalid = StateError::InvalidShipId(ShipId(9)).to_string();
+        let stale = StateError::StaleRound { current: 57, got: 41 }.to_string();
+
+        assert!(invalid.contains("ship id 9 "), "{invalid}");
+        assert!(stale.contains("round 41 "), "{stale}");
+        assert!(stale.ends_with("current round 57"), "{stale}");
+    }
+
+    #[test]
+    fn error_messages_are_distinct_and_follow_the_convention() {
+        let errors: [&dyn Error; 4] = [
+            &StateError::InvalidShipId(ShipId(9)),
+            &StateError::NoCandidates,
+            &StateError::StaleRound { current: 57, got: 41 },
+            &StateError::Contradiction,
+        ];
+        let messages: BTreeSet<String> = errors.iter().map(ToString::to_string).collect();
+
+        assert_eq!(messages.len(), errors.len());
+        for message in messages {
+            assert!(message.starts_with(char::is_lowercase), "{message}");
+            assert!(!message.ends_with('.'), "{message}");
+        }
     }
 }
