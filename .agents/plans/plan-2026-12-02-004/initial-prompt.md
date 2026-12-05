@@ -1,0 +1,1 @@
+crea i test per le due funzioni, sistema questo problema:Option<Cell> dice troppo poco: None significa "sono arrivato", "conviene aspettare" e "irraggiungibile". Chi chiama probabilmente deve reagire in modo diverso, quindi userei un enum come Arrived, Move(Cell), Hold, Unreachable.
