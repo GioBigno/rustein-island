@@ -1,14 +1,15 @@
 //! Decision logic of the Ship: chooses one action per round to find the Treasure.
 
-use crate::state::{ShipState};
-use crate::navigation::{NextStep};
-use ap_2026_common_code::geometry::{Cell, Map, Terrain};
-use ap_2026_common_code::shared::{IslandId};
+use crate::navigation::NextStep;
 use crate::navigation::next_step;
+use crate::state::ShipState;
+use ap_2026_common_code::geometry::{Cell, Map, Terrain};
+use ap_2026_common_code::shared::IslandId;
 
 use std::collections::BTreeSet;
 
 /// How many extra rounds the Ship is willing to sail to avoid a rock.
+//TODO: should `ROCK_COST` stay a constant, or depend on the Ship's state (e.g. remaining hull)?
 const ROCK_COST: u32 = 10;
 
 /// The action the Ship submits in a round, chosen from its [`ShipState`].
@@ -38,29 +39,32 @@ pub fn decide(state: &ShipState) -> Action {
     //if Treasure cell is known and Ship is on it
     if state.solved_treasure() == Some(state.position()) {
         return Action::Declare;
-
+    }
     //if Treasure cell is known → Move one step toward it
-    }else if state.solved_treasure().is_some(){
-        // TODO: pass the cells of the other Ships once ShipState has them.
-        let occupied = BTreeSet::new();
-        return match next_step(state.map(),
-          state.position(),
-          state.solved_treasure().unwrap(),
-          state.round(),
-          state.weather_seed(),
-          &occupied,
-           ROCK_COST
-        ){
-            NextStep::Move(to)=>Action::Move {to},
-            _=>Action::Hold
-        }
-
+    // TODO: pass the cells of the other Ships once ShipState has them.
+    let occupied = BTreeSet::new();
+    if let Some(target) = state.solved_treasure() {
+        return match next_step(
+            state.map(),
+            state.position(),
+            target,
+            state.round(),
+            state.weather_seed(),
+            &occupied,
+            ROCK_COST,
+        ) {
+            NextStep::Move(to) => Action::Move { to },
+            _ => Action::Hold,
+        };
+    }
     //if moored at an Island that still owes a full-strength Clue
-    }else if let Some(island_id)=state.moored_at()  {
-        if state.islands().get(&island_id).is_none_or(|record| !record.full_strength){
-            return  Action::AskClue;
-        }
-
+    if let Some(island_id) = state.moored_at()
+        && state
+            .islands()
+            .get(&island_id)
+            .is_some_and(|record| !record.full_strength)
+    {
+        return Action::AskClue;
     }
     //If adjacent to an unvisited Island (and not currently moored there)
     for cell in state.position().neighbours() {
