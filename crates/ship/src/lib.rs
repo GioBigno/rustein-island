@@ -2,9 +2,10 @@
 #![deny(clippy::pedantic)]
 //! The `ship` crate: our group's Ship.
 //!
-//! [`state`] is the Ship's memory. It is pure and has no channels: the adapter that talks to the
-//! Admiralty translates messages into calls on [`ShipState`].
+//! [`ShipState`] is the Ship's memory. It is pure and has no channels: the adapter that talks to the
+//! Admiralty translates messages into calls on it. Only certain Clues, given by an Island, filter
+//! its candidates.
 
-pub mod state;
+mod state;
 
 pub use state::{IslandRecord, OwnStatus, ShipState, StateError};
