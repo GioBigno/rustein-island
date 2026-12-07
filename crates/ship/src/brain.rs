@@ -63,7 +63,7 @@ fn unvisited_island_nearest(state: &ShipState, occupied: &BTreeSet<Cell>) -> Act
 
     //take the unvisited Island nearest
     for cell in targets {
-        if let NextStep::Move(to) = next_step(
+        match next_step(
             state.map(),
             state.position(),
             cell,
@@ -72,7 +72,9 @@ fn unvisited_island_nearest(state: &ShipState, occupied: &BTreeSet<Cell>) -> Act
             occupied,
             ROCK_COST,
         ) {
-            return Action::Move { to };
+            NextStep::Move(to) => return Action::Move { to },
+            NextStep::Hold => return Action::Hold,
+            _ => (),
         }
     }
 
