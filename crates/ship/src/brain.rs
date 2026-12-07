@@ -1,7 +1,7 @@
 //! Decision logic of the Ship: chooses one action per round to find the Treasure.
 
 use crate::navigation::NextStep;
-use crate::navigation::next_step;
+use crate::navigation::{anchorage_cells, next_step};
 use crate::state::ShipState;
 use ap_2026_common_code::geometry::{Cell, Map, Terrain};
 use ap_2026_common_code::shared::IslandId;
@@ -33,6 +33,53 @@ pub enum Action {
     Hold,
 }
 
+/// The cells of the Islands we have not visited yet.
+fn unvisited_island_nearest(state: &ShipState, occupied: &BTreeSet<Cell>) -> Action {
+    //the cells that are Island
+    let island_cells = Cell { q: 0, r: 0 }
+        .disc(state.map().radius()) //all the cells on the map
+        .filter(|cell| {
+            matches!(
+                state.map().terrain(*cell),
+                Some(Terrain::Island(id)) if !state.islands().contains_key(&id)
+            )
+        });
+
+    let mut island_unvisited: Vec<Cell> = Vec::new();
+
+    //take the only Island cells that are unvisited
+    for cell in island_cells {
+        if let Some(Terrain::Island(id)) = state.map().terrain(cell)
+            && !state.islands().contains_key(&id)
+        {
+            island_unvisited.push(cell);
+        }
+    }
+
+    //take the anchorage cells of the unvisited Island cells
+    let anchorages = anchorage_cells(state.map(), island_unvisited);
+    let mut targets: Vec<Cell> = anchorages.into_iter().collect();
+    targets.sort_by_key(|cell| state.position().distance(*cell));
+
+    //take the unvisited Island nearest
+    for cell in targets {
+        if let NextStep::Move(to) = next_step(
+            state.map(),
+            state.position(),
+            cell,
+            state.round(),
+            state.weather_seed(),
+            occupied,
+            ROCK_COST,
+        ) {
+            return Action::Move { to };
+        }
+    }
+
+    //if there is not an Island that we don't reach, stay hold
+    Action::Hold
+}
+
 /// Chooses the action for this round.
 #[must_use]
 pub fn decide(state: &ShipState) -> Action {
@@ -42,7 +89,7 @@ pub fn decide(state: &ShipState) -> Action {
     }
     //if Treasure cell is known → Move one step toward it
     // TODO: pass the cells of the other Ships once ShipState has them.
-    let occupied = BTreeSet::new();
+    let occupied: BTreeSet<Cell> = BTreeSet::new();
     if let Some(target) = state.solved_treasure() {
         return match next_step(
             state.map(),
@@ -54,6 +101,7 @@ pub fn decide(state: &ShipState) -> Action {
             ROCK_COST,
         ) {
             NextStep::Move(to) => Action::Move { to },
+            NextStep::Hold => return Action::Hold,
             _ => Action::Hold,
         };
     }
@@ -75,8 +123,7 @@ pub fn decide(state: &ShipState) -> Action {
         }
     }
     //Otherwise → pick the closest reachable unvisited Island anchorage and Move toward it; fallback to Hold if no move is available.
-    //to be finished
-    Action::Hold
+    unvisited_island_nearest(state, &occupied)
 }
 
 /*#[cfg(test)]
