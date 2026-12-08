@@ -3,7 +3,7 @@
 
 use ap_2026_common_code::clues::{Axis, Bound, Clue};
 use ap_2026_common_code::geometry::{Cell, DefaultMap, Map, Terrain};
-use ap_2026_common_code::shared::{IslandId, Params, Seed};
+use ap_2026_common_code::shared::{IslandId, Params, Round, Seed, ShipId};
 use rand::rngs::StdRng;
 use rand::seq::SliceRandom;
 use rand::{Rng, RngExt, SeedableRng};
@@ -40,6 +40,10 @@ pub struct Chart {
     treasure_cell: Cell,
     #[allow(dead_code)]
     clues: BTreeMap<IslandId, Clue>,
+    params: Params,
+    round: Round,
+    #[allow(dead_code)]
+    ships: BTreeMap<ShipId, ShipState>,
     //fn validate(&self, ship: ShipId, action: &Action) -> Result<Self::ValidatedAction, Rejection>;
 
     //fn apply(&mut self, action: Self::ValidatedAction) -> Vec<Report>;
@@ -51,9 +55,6 @@ pub struct Chart {
     //fn spectator_view(&self) -> SpectatorView;
 
     //fn outcome(&self) -> Option<Outcome>;
-
-    //fn params(&self) -> Params;
-    //fn round(&self) -> Round;
 }
 
 struct GeneratedWorld {
@@ -68,6 +69,23 @@ enum ClueKind {
     Beyond,
     HalfPlane,
     Nearer,
+}
+
+#[allow(dead_code)]
+struct ShipState {
+    position: Cell,
+    hull: u32,
+    clues: BTreeSet<Clue>,
+}
+
+impl ShipState {
+    fn new(position: Cell, hull: u32) -> Self {
+        Self {
+            position,
+            hull,
+            clues: BTreeSet::new(),
+        }
+    }
 }
 
 impl Chart {
@@ -98,11 +116,19 @@ impl Chart {
         for attempt in 0..MAX_GENERATION_ATTEMPTS {
             let attempt_seed = map_seed.wrapping_add(u64::from(attempt));
             if let Some(world) = Self::generate_attempt(attempt_seed, params, &reserved_corners) {
+                let ships = (0u8..)
+                    .zip(world.map.corners())
+                    .map(|(id, pos)| (ShipId(id), ShipState::new(pos, params.hull_strength)))
+                    .collect();
+
                 return Ok(Chart {
                     weather_seed,
                     map: world.map,
                     treasure_cell: world.treasure,
                     clues: world.clues,
+                    params: *params,
+                    round: 1,
+                    ships,
                 });
             }
         }
@@ -126,6 +152,23 @@ impl Chart {
     #[must_use]
     pub fn map(&self) -> &impl Map {
         &self.map
+    }
+
+    /// Returns the game [`Params`] for this match.
+    ///
+    /// The returned parameters are the validated configuration passed to
+    /// [`Chart::generate`] and never change over the course of the game.
+    #[must_use]
+    pub fn params(&self) -> Params {
+        self.params
+    }
+
+    /// Returns the current [`Round`] number.
+    ///
+    /// Starts at `1` when the chart is generated and never decreases.
+    #[must_use]
+    pub fn round(&self) -> Round {
+        self.round
     }
 
     fn derive_seeds(game_seed: Seed) -> (Seed, Seed) {
@@ -2127,5 +2170,92 @@ mod tests {
             clue_sets.len() > 1,
             "distinct seeds should not all produce identical clues"
         );
+    }
+
+    #[test]
+    fn params_returns_configured_params() {
+        let param_sets = [
+            Params::default(),
+            Params::default()
+                .with_archipelago_radius(4)
+                .with_vision_range(2)
+                .with_bombard_range(1)
+                .with_island_count(3)
+                .with_cliff_count(1)
+                .with_rock_count(2)
+                .with_hull_strength(5),
+        ];
+
+        for params in param_sets {
+            let chart = Chart::generate(42, &params).expect("Chart::generate should succeed");
+            assert_eq!(chart.params(), params);
+        }
+    }
+
+    #[test]
+    fn round_starts_at_one() {
+        let param_sets = [
+            Params::default(),
+            Params::default()
+                .with_archipelago_radius(4)
+                .with_vision_range(2)
+                .with_bombard_range(1)
+                .with_island_count(3)
+                .with_cliff_count(1)
+                .with_rock_count(2),
+        ];
+
+        for params in &param_sets {
+            for seed in [0, 1, 42] {
+                let chart = Chart::generate(seed, params).expect("Chart::generate should succeed");
+                assert_eq!(chart.round(), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn ships_initialized_at_corners_with_full_hull_and_no_clues() {
+        let param_sets = [
+            Params::default(),
+            Params::default()
+                .with_archipelago_radius(4)
+                .with_vision_range(2)
+                .with_bombard_range(1)
+                .with_island_count(3)
+                .with_cliff_count(1)
+                .with_rock_count(2)
+                .with_hull_strength(7),
+        ];
+
+        for params in &param_sets {
+            let first = Chart::generate(42, params).expect("first generation should succeed");
+            let second = Chart::generate(42, params).expect("second generation should succeed");
+
+            let corners = first.map.corners();
+            assert_eq!(first.ships.len(), corners.len());
+
+            let mut positions = BTreeSet::new();
+            for (idx, expected_corner) in corners.iter().copied().enumerate() {
+                let ship_id = ShipId(u8::try_from(idx).expect("corner index fits in u8"));
+                let ship = first
+                    .ships
+                    .get(&ship_id)
+                    .expect("chart should contain ship for each corner index");
+                let second_ship = second
+                    .ships
+                    .get(&ship_id)
+                    .expect("second chart should contain matching ship");
+
+                assert_eq!(ship.position, expected_corner);
+                assert_eq!(first.map().terrain(ship.position), Some(Terrain::Clear));
+                assert!(positions.insert(ship.position));
+                assert_eq!(ship.hull, params.hull_strength);
+                assert_eq!(ship.clues, BTreeSet::new());
+
+                assert_eq!(ship.position, second_ship.position);
+                assert_eq!(ship.hull, second_ship.hull);
+                assert_eq!(ship.clues, second_ship.clues);
+            }
+        }
     }
 }
