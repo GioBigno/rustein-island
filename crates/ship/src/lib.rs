@@ -6,8 +6,10 @@
 //! Admiralty translates messages into calls on it. Only certain Clues, given by an Island, filter
 //! its candidates.
 
+mod runner;
 mod state;
 
+pub use runner::{ShipExit, run_ship};
 pub use state::{IslandRecord, OwnStatus, ShipState, StateError};
 
 pub mod navigation;
