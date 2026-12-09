@@ -33,8 +33,12 @@ pub enum Action {
     Hold,
 }
 
-/// The cells of the Islands we have not visited yet.
-fn unvisited_island_nearest(state: &ShipState, occupied: &BTreeSet<Cell>) -> Action {
+/// Sails towards the closest anchorage of an Island we have not visited yet.
+///
+/// Anchorages are tried from the closest one. It returns `Move` with the first
+/// step of the route to the first anchorage `next_step` can reach, `Hold` if
+/// that route starts by waiting, and `Hold` if no unvisited Island can be reached.
+fn unvisited_island_nearest<M: Map>(state: &ShipState<M>, occupied: &BTreeSet<Cell>) -> Action {
     //the cells that are Island
     let island_cells = Cell { q: 0, r: 0 }
         .disc(state.map().radius()) //all the cells on the map
@@ -45,19 +49,8 @@ fn unvisited_island_nearest(state: &ShipState, occupied: &BTreeSet<Cell>) -> Act
             )
         });
 
-    let mut island_unvisited: Vec<Cell> = Vec::new();
-
-    //take the only Island cells that are unvisited
-    for cell in island_cells {
-        if let Some(Terrain::Island(id)) = state.map().terrain(cell)
-            && !state.islands().contains_key(&id)
-        {
-            island_unvisited.push(cell);
-        }
-    }
-
     //take the anchorage cells of the unvisited Island cells
-    let anchorages = anchorage_cells(state.map(), island_unvisited);
+    let anchorages = anchorage_cells(state.map(), island_cells);
     let mut targets: Vec<Cell> = anchorages.into_iter().collect();
     targets.sort_by_key(|cell| state.position().distance(*cell));
 
@@ -74,7 +67,7 @@ fn unvisited_island_nearest(state: &ShipState, occupied: &BTreeSet<Cell>) -> Act
         ) {
             NextStep::Move(to) => return Action::Move { to },
             NextStep::Hold => return Action::Hold,
-            _ => (),
+            NextStep::Arrived | NextStep::Unreachable => {}
         }
     }
 
@@ -82,9 +75,26 @@ fn unvisited_island_nearest(state: &ShipState, occupied: &BTreeSet<Cell>) -> Act
     Action::Hold
 }
 
-/// Chooses the action for this round.
+/// Chooses the action the Ship submits this round.
+///
+/// The first rule that applies wins:
+/// 1. the Treasure is known and the Ship is on it: `Declare`;
+/// 2. the Treasure is known: `Move` one step towards it;
+/// 3. the Ship is moored at an Island that still owes a full-strength Clue: `AskClue`;
+/// 4. the Ship is next to an Island it has not visited: `Moor`;
+/// 5. otherwise `Move` towards the closest reachable unvisited Island, or `Hold`
+///    if there is no move to make.
+///
+/// It only reads the state, so the same state always gives the same action. It
+/// never looks at the turn mode, as the protocol requires.
+///
+/// # Panics
+///
+/// Panics only if a cell coordinate overflows `i32`, as `next_step`,
+/// `anchorage_cells` and the `Cell` methods it calls do. This cannot happen for
+/// cells of a valid map.
 #[must_use]
-pub fn decide(state: &ShipState) -> Action {
+pub fn decide<M: Map>(state: &ShipState<M>) -> Action {
     //if Treasure cell is known and Ship is on it
     if state.solved_treasure() == Some(state.position()) {
         return Action::Declare;
@@ -103,8 +113,7 @@ pub fn decide(state: &ShipState) -> Action {
             ROCK_COST,
         ) {
             NextStep::Move(to) => Action::Move { to },
-            NextStep::Hold => return Action::Hold,
-            _ => Action::Hold,
+            NextStep::Hold | NextStep::Arrived | NextStep::Unreachable => Action::Hold,
         };
     }
     //if moored at an Island that still owes a full-strength Clue
