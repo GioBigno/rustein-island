@@ -7,10 +7,8 @@ use ap_2026_common_code::geometry::{Cell, Map, Terrain};
 use ap_2026_common_code::shared::IslandId;
 
 use std::collections::BTreeSet;
-
-/// How many extra rounds the Ship is willing to sail to avoid a rock.
-//TODO: should `ROCK_COST` stay a constant, or depend on the Ship's state (e.g. remaining hull)?
-const ROCK_COST: u32 = 10;
+use ap_2026_common_code::geometry::Terrain::{Clear, Island, Rock};
+use crate::pathfinding::State;
 
 /// The action the Ship submits in a round, chosen from its [`ShipState`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,13 +31,35 @@ pub enum Action {
     Hold,
 }
 
+/// How much the Ship wants to avoid rocks, in rounds, given its remaining hull.
+/// How much the Ship wants to avoid rocks, in rounds, given its remaining hull.
+fn rock_cost<M: Map>(state: &ShipState<M>) -> u32 {
+    let damage = state.params().rock_damage();
+    match state.hull().checked_sub(damage) {
+        // The Ship survives: the more hull is left, the lower the cost.
+        Some(left) if left > 0 => damage.saturating_mul(5) / left,
+        // The rock would sink the Ship: avoid it as much as possible.
+        _ => u32::MAX,
+    }
+}
+
+/// Returns `cell` if it can be a destination, or `None` if it is a rock.
+fn filter_rock<M: Map>(state: &ShipState<M>, cell: Cell) -> bool {
+    state.map().terrain(cell) != Some(Terrain::Rock) 
+}
+
+/// Whether the Ship can move into `cell` without sinking.
+fn can_pass_rock<M: Map>(state: &ShipState<M>, cell: Cell) -> bool {
+    state.map().terrain(cell) != Some(Terrain::Rock) || state.hull()>state.params().rock_damage()
+}
+
 /// Sails towards the closest anchorage of an Island we have not visited yet.
 ///
 /// Anchorages are tried from the closest one. It returns `Move` with the first
 /// step of the route to the first anchorage `next_step` can reach, `Hold` if
 /// that route starts by waiting, and `Hold` if no unvisited Island can be reached.
 fn unvisited_island_nearest<M: Map>(state: &ShipState<M>, occupied: &BTreeSet<Cell>) -> Action {
-    //the cells that are Island
+    //the cells that are unvisited Island
     let island_cells = Cell { q: 0, r: 0 }
         .disc(state.map().radius()) //all the cells on the map
         .filter(|cell| {
@@ -49,13 +69,15 @@ fn unvisited_island_nearest<M: Map>(state: &ShipState<M>, occupied: &BTreeSet<Ce
             )
         });
 
-    //take the anchorage cells of the unvisited Island cells
-    let anchorages = anchorage_cells(state.map(), island_cells);
-    let mut targets: Vec<Cell> = anchorages.into_iter().collect();
-    targets.sort_by_key(|cell| state.position().distance(*cell));
+    //take the anchorage cells of the unvisited Island cells and filter their if are Rock
+    let mut anchorages : Vec<Cell>= anchorage_cells(state.map(), island_cells)
+        .into_iter()
+        .filter(|cell| filter_rock(state, *cell))
+        .collect();
+    anchorages.sort_by_key(|cell| state.position().distance(*cell));
 
     //take the unvisited Island nearest
-    for cell in targets {
+    for cell in anchorages {
         match next_step(
             state.map(),
             state.position(),
@@ -63,11 +85,11 @@ fn unvisited_island_nearest<M: Map>(state: &ShipState<M>, occupied: &BTreeSet<Ce
             state.round(),
             state.weather_seed(),
             occupied,
-            ROCK_COST,
+            rock_cost(state),
         ) {
-            NextStep::Move(to) => return Action::Move { to },
+            NextStep::Move(to) if can_pass_rock(state, to) =>return Action::Move { to },
             NextStep::Hold => return Action::Hold,
-            NextStep::Arrived | NextStep::Unreachable => {}
+            NextStep::Arrived | NextStep::Unreachable | NextStep::Move(_) => {}
         }
     }
 
@@ -110,10 +132,10 @@ pub fn decide<M: Map>(state: &ShipState<M>) -> Action {
             state.round(),
             state.weather_seed(),
             &occupied,
-            ROCK_COST,
+            rock_cost(state),
         ) {
-            NextStep::Move(to) => Action::Move { to },
-            NextStep::Hold | NextStep::Arrived | NextStep::Unreachable => Action::Hold,
+            NextStep::Move(to)  if can_pass_rock(state, to) => Action::Move { to },
+            NextStep::Hold | NextStep::Arrived | NextStep::Unreachable | NextStep::Move(_)=> Action::Hold,
         };
     }
     //if moored at an Island that still owes a full-strength Clue
