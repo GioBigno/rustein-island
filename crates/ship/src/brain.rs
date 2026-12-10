@@ -66,7 +66,7 @@ fn unvisited_island_nearest<M: Map>(state: &ShipState<M>, occupied: &BTreeSet<Ce
         .filter(|cell| {
             matches!(
                 state.map().terrain(*cell),
-                Some(Terrain::Island(id)) if !state.islands().contains_key(&id)
+                Some(Terrain::Island(island_id)) if state.islands().get(&island_id).is_none_or(|island| !island.full_strength)
             )
         });
 
@@ -195,16 +195,19 @@ pub fn decide<M: Map>(state: &ShipState<M>) -> Action {
         && state
             .islands()
             .get(&island_id)
-            .is_some_and(|record| !record.full_strength)
+            .is_none_or(|island| !island.full_strength)
     {
         return Action::AskClue;
     }
     // 4. Next to an Island never visited.
     for cell in state.position().neighbours() {
-        if let Some(Terrain::Island(island)) = state.map().terrain(cell)
-            && !state.islands().contains_key(&island)
+        if let Some(Terrain::Island(island_id)) = state.map().terrain(cell)
+            && state
+                .islands()
+                .get(&island_id)
+                .is_none_or(|island| !island.full_strength)
         {
-            return Action::Moor { island };
+            return Action::Moor { island: island_id };
         }
     }
     // 5. Otherwise sail towards an unvisited Island, or hold.
@@ -340,6 +343,7 @@ mod tests {
         let position = ORIGIN.neighbour(Direction::East);
         let mut state = state_at(position, &[(ORIGIN, island(0))]);
         place(&mut state, position, Some(IslandId(0)));
+        state.mark_full_strength(IslandId(0)); // <-- riga da aggiungere
         place(&mut state, position, None);
 
         assert_eq!(decide(&state), Action::Hold);
@@ -392,7 +396,12 @@ mod tests {
         special.extend([(closed, island(0)), (open, island(1))]);
         let state = state_at(ORIGIN, &special);
 
-        assert!(matches!(decide(&state), Action::Move { .. }));
+        let action = decide(&state);
+
+        assert!(
+            matches!(action, Action::Move { to } if to.distance(open) < ORIGIN.distance(open)),
+            "expected a move towards the open Island, got {action:?}"
+        );
     }
 
     #[test]
@@ -482,9 +491,19 @@ mod tests {
             };
             place(&mut state, position, None);
 
-            if let Action::Move { to } = decide(&state) {
-                prop_assert_eq!(position.distance(to), 1);
-                prop_assert!(state.map().is_water(to));
+            match decide(&state) {
+                Action::Move { to } => {
+                    prop_assert!(state.map().is_water(to));
+                    let direction = DIRECTIONS.into_iter().find(|&d| position.neighbour(d) == to);
+                    prop_assert!(direction.is_some(), "{:?} is not next to {:?}", to, position);
+                    let wind = wind_at(seed, state.round());
+                    prop_assert!(direction.is_some_and(|d| d.relative_angle(wind) != 3));
+                }
+                Action::Moor { island } => {
+                    let land = Some(Terrain::Island(island));
+                    prop_assert!(position.neighbours().into_iter().any(|cell| state.map().terrain(cell) == land));
+                }
+                Action::AskClue | Action::Declare | Action::Hold => {}
             }
         }
     }
