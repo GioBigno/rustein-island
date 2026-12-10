@@ -1,14 +1,12 @@
 //! Decision logic of the Ship: chooses one action per round to find the Treasure.
 
-use crate::navigation::NextStep;
+use crate::navigation::{HORIZON, NextStep};
 use crate::navigation::{anchorage_cells, next_step};
+use crate::pathfinding::{Action as Step, PlanEnv, State, plan};
 use crate::state::ShipState;
 use ap_2026_common_code::geometry::{Cell, Map, Terrain};
-use ap_2026_common_code::shared::IslandId;
-
+use ap_2026_common_code::shared::{IslandId, Round};
 use std::collections::BTreeSet;
-use ap_2026_common_code::geometry::Terrain::{Clear, Island, Rock};
-use crate::pathfinding::State;
 
 /// The action the Ship submits in a round, chosen from its [`ShipState`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,7 +30,6 @@ pub enum Action {
 }
 
 /// How much the Ship wants to avoid rocks, in rounds, given its remaining hull.
-/// How much the Ship wants to avoid rocks, in rounds, given its remaining hull.
 fn rock_cost<M: Map>(state: &ShipState<M>) -> u32 {
     let damage = state.params().rock_damage();
     match state.hull().checked_sub(damage) {
@@ -43,25 +40,29 @@ fn rock_cost<M: Map>(state: &ShipState<M>) -> u32 {
     }
 }
 
-/// Returns `cell` if it can be a destination, or `None` if it is a rock.
+/// Whether `cell` can be chosen as a destination: rocks are excluded.
 fn filter_rock<M: Map>(state: &ShipState<M>, cell: Cell) -> bool {
-    state.map().terrain(cell) != Some(Terrain::Rock) 
+    state.map().terrain(cell) != Some(Terrain::Rock)
 }
 
 /// Whether the Ship can move into `cell` without sinking.
 fn can_pass_rock<M: Map>(state: &ShipState<M>, cell: Cell) -> bool {
-    state.map().terrain(cell) != Some(Terrain::Rock) || state.hull()>state.params().rock_damage()
+    state.map().terrain(cell) != Some(Terrain::Rock) || state.hull() > state.params().rock_damage()
 }
 
-/// Sails towards the closest anchorage of an Island we have not visited yet.
+/// Sails towards the unvisited Island that can be reached in the fewest rounds.
 ///
-/// Anchorages are tried from the closest one. It returns `Move` with the first
-/// step of the route to the first anchorage `next_step` can reach, `Hold` if
-/// that route starts by waiting, and `Hold` if no unvisited Island can be reached.
+/// It plans a route with `plan` to the anchorages of the Islands never visited,
+/// rocks excluded, and keeps the shortest one. Between routes of the same length,
+/// the anchorage closer in a straight line wins.
+///
+/// Returns `Move` with the first step of that route. Returns `Hold` if the route
+/// starts by waiting, if that step is a rock that would sink the Ship, or if no
+/// anchorage can be reached.
 fn unvisited_island_nearest<M: Map>(state: &ShipState<M>, occupied: &BTreeSet<Cell>) -> Action {
-    //the cells that are unvisited Island
+    // The land cells of the Islands we have never visited.
     let island_cells = Cell { q: 0, r: 0 }
-        .disc(state.map().radius()) //all the cells on the map
+        .disc(state.map().radius()) // every cell of the map
         .filter(|cell| {
             matches!(
                 state.map().terrain(*cell),
@@ -69,31 +70,80 @@ fn unvisited_island_nearest<M: Map>(state: &ShipState<M>, occupied: &BTreeSet<Ce
             )
         });
 
-    //take the anchorage cells of the unvisited Island cells and filter their if are Rock
-    let mut anchorages : Vec<Cell>= anchorage_cells(state.map(), island_cells)
+    // The cells next to those Islands where the Ship can go, rocks excluded.
+    let mut anchorages: Vec<Cell> = anchorage_cells(state.map(), island_cells)
         .into_iter()
         .filter(|cell| filter_rock(state, *cell))
         .collect();
-    anchorages.sort_by_key(|cell| state.position().distance(*cell));
+    // Closest first: it breaks ties and lets the search below stop early.
+    anchorages.sort_by_key(|c| state.position().distance(*c));
 
-    //take the unvisited Island nearest
+    // Where and when every route starts.
+    let plan_state = State {
+        cell: state.position(),
+        round: state.round(),
+    };
+
+    // Cells the Ship can never enter.
+    let is_blocked = |cell: Cell| !state.map().is_water(cell);
+
+    // Extra cost of entering a cell: only rocks have one.
+    let rock_penalty = |cell: Cell| {
+        if state.map().terrain(cell) == Some(Terrain::Rock) {
+            rock_cost(state)
+        } else {
+            0
+        }
+    };
+
+    // Cells the other Ships occupy in the next round.
+    let next_round = state.round().saturating_add(1);
+    let reserved: BTreeSet<(Cell, Round)> = occupied.iter().map(|&cell| (cell, next_round)).collect();
+
+    // What the planner needs to know about the sea.
+    let plan_env = PlanEnv {
+        weather_seed: state.weather_seed(),
+        is_blocked: &is_blocked,
+        rock_penalty: &rock_penalty,
+        reserved: &reserved,
+        max_round: state.round().saturating_add(HORIZON),
+    };
+
+    // The shortest route found so far, and its length in rounds.
+    let mut best_path: u32 = u32::MAX;
+    let mut best_moves: Vec<Step> = Vec::new();
+
+    // Look for the anchorage with the shortest route.
     for cell in anchorages {
-        match next_step(
-            state.map(),
-            state.position(),
-            cell,
-            state.round(),
-            state.weather_seed(),
-            occupied,
-            rock_cost(state),
-        ) {
-            NextStep::Move(to) if can_pass_rock(state, to) =>return Action::Move { to },
-            NextStep::Hold => return Action::Hold,
-            NextStep::Arrived | NextStep::Unreachable | NextStep::Move(_) => {}
+        // A route is at least as long as the straight-line distance, so neither
+        // this cell nor the following ones can do better: skip their A* search.
+        if state.position().distance(cell) >= best_path {
+            break;
+        }
+        if let Some(moves) = plan(plan_state, cell, &plan_env)
+            && let Ok(length) = u32::try_from(moves.len())
+            && length < best_path
+        {
+            best_moves = moves;
+            best_path = length;
         }
     }
 
-    //if there is not an Island that we don't reach, stay hold
+    if let Some(step) = best_moves.first() {
+        return match step {
+            Step::Move(direction) => {
+                let to = state.position().neighbour(*direction);
+                if can_pass_rock(state, to) {
+                    Action::Move { to }
+                } else {
+                    Action::Hold
+                }
+            }
+            Step::Hold => Action::Hold,
+        };
+    }
+
+    // No unvisited Island can be reached.
     Action::Hold
 }
 
@@ -104,24 +154,26 @@ fn unvisited_island_nearest<M: Map>(state: &ShipState<M>, occupied: &BTreeSet<Ce
 /// 2. the Treasure is known: `Move` one step towards it;
 /// 3. the Ship is moored at an Island that still owes a full-strength Clue: `AskClue`;
 /// 4. the Ship is next to an Island it has not visited: `Moor`;
-/// 5. otherwise `Move` towards the closest reachable unvisited Island, or `Hold`
+/// 5. otherwise `Move` along the shortest route to an unvisited Island, or `Hold`
 ///    if there is no move to make.
+///
+/// It never moves into a rock that would sink the Ship: it holds instead.
 ///
 /// It only reads the state, so the same state always gives the same action. It
 /// never looks at the turn mode, as the protocol requires.
 ///
 /// # Panics
 ///
-/// Panics only if a cell coordinate overflows `i32`, as `next_step`,
+/// Panics only if a cell coordinate overflows `i32`, as `next_step`, `plan`,
 /// `anchorage_cells` and the `Cell` methods it calls do. This cannot happen for
 /// cells of a valid map.
 #[must_use]
 pub fn decide<M: Map>(state: &ShipState<M>) -> Action {
-    //if Treasure cell is known and Ship is on it
+    // 1. The Treasure is known and the Ship is on it.
     if state.solved_treasure() == Some(state.position()) {
         return Action::Declare;
     }
-    //if Treasure cell is known → Move one step toward it
+    // 2. The Treasure is known: sail one step towards it.
     // TODO: pass the cells of the other Ships once ShipState has them.
     let occupied: BTreeSet<Cell> = BTreeSet::new();
     if let Some(target) = state.solved_treasure() {
@@ -134,11 +186,11 @@ pub fn decide<M: Map>(state: &ShipState<M>) -> Action {
             &occupied,
             rock_cost(state),
         ) {
-            NextStep::Move(to)  if can_pass_rock(state, to) => Action::Move { to },
-            NextStep::Hold | NextStep::Arrived | NextStep::Unreachable | NextStep::Move(_)=> Action::Hold,
+            NextStep::Move(to) if can_pass_rock(state, to) => Action::Move { to },
+            NextStep::Hold | NextStep::Arrived | NextStep::Unreachable | NextStep::Move(_) => Action::Hold,
         };
     }
-    //if moored at an Island that still owes a full-strength Clue
+    // 3. Moored at an Island that still owes a full-strength Clue.
     if let Some(island_id) = state.moored_at()
         && state
             .islands()
@@ -147,7 +199,7 @@ pub fn decide<M: Map>(state: &ShipState<M>) -> Action {
     {
         return Action::AskClue;
     }
-    //If adjacent to an unvisited Island (and not currently moored there)
+    // 4. Next to an Island never visited.
     for cell in state.position().neighbours() {
         if let Some(Terrain::Island(island)) = state.map().terrain(cell)
             && !state.islands().contains_key(&island)
@@ -155,7 +207,7 @@ pub fn decide<M: Map>(state: &ShipState<M>) -> Action {
             return Action::Moor { island };
         }
     }
-    //Otherwise → pick the closest reachable unvisited Island anchorage and Move toward it; fallback to Hold if no move is available.
+    // 5. Otherwise sail towards an unvisited Island, or hold.
     unvisited_island_nearest(state, &occupied)
 }
 
@@ -375,6 +427,32 @@ mod tests {
         solve(&mut state, treasure);
 
         assert_eq!(decide(&state), Action::Hold);
+    }
+
+    #[test]
+    fn never_enters_a_rock_that_would_sink_the_ship() {
+        // The Ship is surrounded by rocks, with an Island further away.
+        let mut special: Vec<(Cell, Terrain)> = ORIGIN.neighbours().map(|cell| (cell, Terrain::Rock)).to_vec();
+        special.push((Cell { q: 3, r: 0 }, island(0)));
+        let mut state = state_at(ORIGIN, &special);
+        let status = OwnStatus {
+            position: ORIGIN,
+            hull: 1,
+            moored_at: None,
+        };
+        state.update(ROUND + 1, status).expect("the round is not stale");
+
+        assert_eq!(decide(&state), Action::Hold);
+    }
+
+    #[test]
+    fn does_not_choose_a_rock_as_an_anchorage() {
+        // Every cell around the only Island is a rock.
+        let land = Cell { q: 3, r: 0 };
+        let mut special: Vec<_> = land.ring(1).map(|cell| (cell, Terrain::Rock)).collect();
+        special.push((land, island(0)));
+
+        assert_eq!(decide(&state_at(ORIGIN, &special)), Action::Hold);
     }
 
     fn terrain() -> impl Strategy<Value = Terrain> {
