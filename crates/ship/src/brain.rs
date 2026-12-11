@@ -85,7 +85,7 @@ fn unvisited_island_nearest<M: Map>(state: &ShipState<M>, occupied: &BTreeSet<Ce
     };
 
     // Cells the Ship can never enter.
-    let is_blocked = |cell: Cell| !state.map().is_water(cell);
+    let is_blocked = |cell: Cell| !state.map().is_water(cell) || !can_pass_rock(state, cell);
 
     // Extra cost of entering a cell: only rocks have one.
     let rock_penalty = |cell: Cell| {
@@ -343,7 +343,7 @@ mod tests {
         let position = ORIGIN.neighbour(Direction::East);
         let mut state = state_at(position, &[(ORIGIN, island(0))]);
         place(&mut state, position, Some(IslandId(0)));
-        state.mark_full_strength(IslandId(0)); // <-- riga da aggiungere
+        state.mark_full_strength(IslandId(0));
         place(&mut state, position, None);
 
         assert_eq!(decide(&state), Action::Hold);
