@@ -15,5 +15,4 @@ pub use state::{IslandRecord, OwnStatus, ShipState, StateError};
 pub mod brain;
 pub mod navigation;
 pub mod pathfinding;
-pub mod protocol;
 pub mod state;

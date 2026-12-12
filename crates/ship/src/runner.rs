@@ -5,15 +5,16 @@
 
 use std::time::{Duration, Instant};
 
+use ap_2026_common_code::geometry::DefaultMap;
 use ap_2026_common_code::islandtrait::island::IslandResponse;
+use ap_2026_common_code::messages::messages::info_types::{Action, Delivered, EndReason};
+use ap_2026_common_code::messages::messages::message_types::{AdmiraltyToShip, ShipToAdmiralty};
 use ap_2026_common_code::shared::{IslandId, Round, TurnToken};
+use ap_2026_common_code::views::{Event, Rejection, ShipStatus, ShipView};
 use crossbeam_channel::{Receiver, Sender};
 use log::{debug, info, warn};
 
 use crate::brain::Action as BrainAction;
-use crate::protocol::{
-    Action, AdmiraltyToShip, Delivered, EndReason, Event, ShipStatus, ShipToAdmiralty, ShipView, Welcome,
-};
 use crate::{OwnStatus, ShipState};
 
 /// Log target used before `Welcome` tells the Ship its id.
@@ -45,7 +46,7 @@ pub enum ShipExit {
 /// Might panic if the map in `Welcome` breaks the contract of `Map::radius`, as
 /// [`ShipState::new`] does, or if a cell coordinate overflows `i32`, as
 /// [`crate::brain::decide`] does. Neither can happen with a valid map.
-pub fn run_ship(rx: Receiver<AdmiraltyToShip>, tx: Sender<ShipToAdmiralty>) -> ShipExit {
+pub fn run_ship(rx: Receiver<AdmiraltyToShip<DefaultMap>>, tx: Sender<ShipToAdmiralty>) -> ShipExit {
     let exit = match wait_for_welcome(&rx) {
         Ok(welcome) => match Ship::new(welcome) {
             Some(mut ship) => ship.play(&rx, &tx),
@@ -60,7 +61,7 @@ pub fn run_ship(rx: Receiver<AdmiraltyToShip>, tx: Sender<ShipToAdmiralty>) -> S
 }
 
 /// Waits for `Welcome`, logging and ignoring anything else.
-fn wait_for_welcome(rx: &Receiver<AdmiraltyToShip>) -> Result<Welcome, ShipExit> {
+fn wait_for_welcome(rx: &Receiver<AdmiraltyToShip<DefaultMap>>) -> Result<AdmiraltyToShip<DefaultMap>, ShipExit> {
     loop {
         let Ok(message) = rx.recv() else {
             info!(target: PRE_WELCOME_LOG_TARGET, "channel disconnected before Welcome");
@@ -68,7 +69,7 @@ fn wait_for_welcome(rx: &Receiver<AdmiraltyToShip>) -> Result<Welcome, ShipExit>
         };
         debug!(target: PRE_WELCOME_LOG_TARGET, "received {}", summary(&message));
         match message {
-            AdmiraltyToShip::Welcome(welcome) => return Ok(welcome),
+            welcome @ AdmiraltyToShip::Welcome { .. } => return Ok(welcome),
             other => warn!(target: PRE_WELCOME_LOG_TARGET, "ignored before Welcome: {}", summary(&other)),
         }
     }
@@ -91,10 +92,10 @@ fn time_budget(deadline_ms: u32) -> Duration {
 }
 
 /// A short description of a message for the logs.
-fn summary(message: &AdmiraltyToShip) -> String {
+fn summary(message: &AdmiraltyToShip<DefaultMap>) -> String {
     match message {
         // Say who the Welcome is for.
-        AdmiraltyToShip::Welcome(welcome) => format!("Welcome for {:?}", welcome.ship),
+        AdmiraltyToShip::Welcome { ship, .. } => format!("Welcome for {ship:?}"),
         // Say how many letters arrived.
         AdmiraltyToShip::RoundResult {
             round, events, inbox, ..
@@ -118,9 +119,19 @@ struct Ship {
 
 impl Ship {
     /// Builds the state from `Welcome`, or logs why it can't.
-    fn new(welcome: Welcome) -> Option<Self> {
-        let target = format!("ship::{}", welcome.ship.0);
-        match ShipState::new(welcome.ship, welcome.params, welcome.map, welcome.weather_seed) {
+    fn new(welcome: AdmiraltyToShip<DefaultMap>) -> Option<Self> {
+        let AdmiraltyToShip::Welcome {
+            ship,
+            params,
+            map,
+            weather_seed,
+            ..
+        } = welcome
+        else {
+            return None;
+        };
+        let target = format!("ship::{}", ship.0);
+        match ShipState::new(ship, params, map, weather_seed) {
             Ok(state) => Some(Self {
                 state,
                 target,
@@ -134,7 +145,7 @@ impl Ship {
     }
 
     /// Handles messages until the game ends or a channel is disconnected.
-    fn play(&mut self, rx: &Receiver<AdmiraltyToShip>, tx: &Sender<ShipToAdmiralty>) -> ShipExit {
+    fn play(&mut self, rx: &Receiver<AdmiraltyToShip<DefaultMap>>, tx: &Sender<ShipToAdmiralty>) -> ShipExit {
         loop {
             let Ok(message) = rx.recv() else {
                 info!(target: &self.target, "channel from the Admiralty disconnected");
@@ -142,7 +153,7 @@ impl Ship {
             };
             debug!(target: &self.target, "received {}", summary(&message));
             match message {
-                AdmiraltyToShip::Welcome(_) => warn!(target: &self.target, "ignored a second Welcome"),
+                AdmiraltyToShip::Welcome { .. } => warn!(target: &self.target, "ignored a second Welcome"),
                 AdmiraltyToShip::RoundOpen {
                     round,
                     deadline_ms,
@@ -155,13 +166,10 @@ impl Ship {
                 }
                 AdmiraltyToShip::RoundResult {
                     round,
-                    view,
                     events,
                     inbox,
-                } => self.apply_result(round, &view, &events, &inbox),
-                AdmiraltyToShip::Rejected { round, reason } => {
-                    warn!(target: &self.target, "submission for round {round} rejected: {reason:?}");
-                }
+                    rejected,
+                } => self.apply_result(round, &events, &inbox, rejected),
                 AdmiraltyToShip::GameOver { round, reason, .. } => {
                     info!(target: &self.target, "game over in round {round}: {reason:?}");
                     return ShipExit::GameOver(reason);
@@ -199,12 +207,14 @@ impl Ship {
         })
     }
 
-    /// Applies the events, then the view, of a resolved round. The inbox is only counted.
-    fn apply_result(&mut self, round: Round, view: &ShipView, events: &[Event], inbox: &[Delivered]) {
+    /// Applies the events of a resolved round. The inbox is only counted.
+    fn apply_result(&mut self, round: Round, events: &[Event], inbox: &[Delivered], rejected: Option<Rejection>) {
+        if let Some(reason) = rejected {
+            warn!(target: &self.target, "submission for round {round} rejected: {reason:?}");
+        }
         for event in events {
             self.apply_event(event);
         }
-        self.apply_view(round, view);
         if !inbox.is_empty() {
             debug!(target: &self.target, "round {round}: discarded {} letters from rivals", inbox.len());
         }
