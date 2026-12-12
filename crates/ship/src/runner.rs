@@ -310,9 +310,10 @@ mod tests {
 
     use ap_2026_common_code::clues::Clue;
     use ap_2026_common_code::geometry::{Cell, Map, Terrain};
+    use ap_2026_common_code::messages::channels::channel_generation::{ChannelGenerationInterface, ChannelGenerator};
+    use ap_2026_common_code::messages::channels::channel_types::AdmiraltyToShipChannel;
     use ap_2026_common_code::shared::{Params, ShipId};
     use ap_2026_common_code::views::KeyedSource;
-    use crossbeam_channel::{Receiver, unbounded};
 
     use super::*;
 
@@ -408,21 +409,30 @@ mod tests {
         }
     }
 
-    /// Runs a Ship on `messages`, then on a closed channel, and returns how it ended and what it sent.
-    fn run(messages: Vec<AdmiraltyToShip<DefaultMap>>) -> (ShipExit, Vec<ShipToAdmiralty>) {
-        let (to_ship, ship_rx) = unbounded();
-        let (ship_tx, from_ship) = unbounded();
-        for message in messages {
-            to_ship.send(message).expect("the Ship's receiver is alive");
-        }
-        drop(to_ship);
-        let exit = run_ship(ship_rx, ship_tx);
-        (exit, drain(&from_ship))
+    /// The Admiralty's raw endpoints and the Ship's manager of one pair of channels holding
+    /// `capacity` messages each.
+    fn channels(capacity: usize) -> (AdmiraltyToShipChannel<DefaultMap>, ShipChannelManager<DefaultMap>) {
+        let mut generator = ChannelGenerator::generate_channels([SHIP].into_iter(), capacity);
+        let mut admiralty = generator.get_admiralty_endpoints().ships;
+        let ship = ShipChannelManager::new(&mut generator, SHIP);
+        (admiralty.remove(&SHIP).expect("generated for SHIP"), ship)
     }
 
-    /// Every message left in `rx`; its sender must already be gone.
-    fn drain(rx: &Receiver<ShipToAdmiralty>) -> Vec<ShipToAdmiralty> {
-        rx.try_iter().collect()
+    /// Sends `messages` to the Ship's channel.
+    fn send_all(admiralty: &AdmiraltyToShipChannel<DefaultMap>, messages: Vec<AdmiraltyToShip<DefaultMap>>) {
+        for message in messages {
+            admiralty.tx.send(message).expect("the Ship's receiver is alive");
+        }
+    }
+
+    /// Runs a Ship on `messages`, then on a closed channel, and returns how it ended and what it sent.
+    fn run(messages: Vec<AdmiraltyToShip<DefaultMap>>) -> (ShipExit, Vec<ShipToAdmiralty>) {
+        let (admiralty, ship) = channels(16);
+        send_all(&admiralty, messages);
+        let AdmiraltyToShipChannel { tx, rx } = admiralty;
+        drop(tx);
+        let exit = run_ship(ship);
+        (exit, rx.try_iter().collect())
     }
 
     /// The round and token of every `Submit`; panics if one carries letters, which the Ship never sends.
@@ -541,49 +551,66 @@ mod tests {
 
     #[test]
     fn closed_channel_to_the_admiralty_ends_the_game() {
-        let (to_ship, ship_rx) = unbounded();
-        let (ship_tx, from_ship) = unbounded();
-        drop(from_ship);
-        for message in [welcome(SHIP), round_open(1, 10), game_over(1, EndReason::RoundCap)] {
-            to_ship.send(message).expect("the Ship's receiver is alive");
-        }
+        let (admiralty, ship) = channels(16);
+        send_all(
+            &admiralty,
+            vec![welcome(SHIP), round_open(1, 10), game_over(1, EndReason::RoundCap)],
+        );
+        drop(admiralty.rx);
 
-        assert_eq!(run_ship(ship_rx, ship_tx), ShipExit::ChannelClosed);
+        assert_eq!(run_ship(ship), ShipExit::ChannelClosed);
     }
 
     #[test]
     fn endpoints_are_dropped_on_return() {
-        let (to_ship, ship_rx) = unbounded();
-        let (ship_tx, from_ship) = unbounded();
-        for message in [
-            game_over(0, EndReason::Declared),
-            welcome(SHIP),
-            game_over(1, EndReason::Declared),
-        ] {
-            to_ship.send(message).expect("the Ship's receiver is alive");
-        }
+        let (admiralty, ship) = channels(16);
+        send_all(
+            &admiralty,
+            vec![
+                game_over(0, EndReason::Declared),
+                welcome(SHIP),
+                game_over(1, EndReason::Declared),
+            ],
+        );
 
-        assert_eq!(run_ship(ship_rx, ship_tx), ShipExit::GameOver(EndReason::Declared));
-        assert!(from_ship.recv().is_err(), "the Ship's sender is still alive");
+        assert_eq!(run_ship(ship), ShipExit::GameOver(EndReason::Declared));
+        assert!(admiralty.rx.recv().is_err(), "the Ship's sender is still alive");
         assert!(
-            to_ship.send(round_open(2, 20)).is_err(),
+            admiralty.tx.send(round_open(2, 20)).is_err(),
             "the Ship's receiver is still alive"
         );
     }
 
     #[test]
+    fn rustein_ship_plays_once() {
+        let (admiralty, channels) = channels(16);
+        send_all(
+            &admiralty,
+            vec![welcome(SHIP), round_open(1, 10), game_over(1, EndReason::RoundCap)],
+        );
+        let mut ship = RusteinShip::new(channels);
+
+        ship.run();
+        ship.run();
+
+        let sent: Vec<_> = admiralty.rx.try_iter().collect();
+        assert_eq!(rounds_and_tokens(&sent), vec![(1, TurnToken::new(10))]);
+        assert!(admiralty.rx.recv().is_err(), "the Ship's sender is still alive");
+    }
+
+    #[test]
     fn round_open_view_is_applied_before_deciding() {
         let mut ship = new_ship();
-        let (tx, rx) = unbounded();
+        let (admiralty, channels) = channels(16);
         let cell = Cell { q: -1, r: 1 };
 
-        let result = ship.play_round(6, 1_000, &afloat(cell, 2, false), TurnToken::new(60), &tx);
+        let result = ship.play_round(6, 1_000, &afloat(cell, 2, false), TurnToken::new(60), &channels);
 
         assert_eq!(result, Ok(()));
         assert_eq!(ship.state.round(), 6);
         assert_eq!(ship.state.position(), cell);
         assert_eq!(
-            drain(&rx),
+            admiralty.rx.try_iter().collect::<Vec<_>>(),
             vec![ShipToAdmiralty::Submit {
                 round: 6,
                 token: TurnToken::new(60),
@@ -591,6 +618,19 @@ mod tests {
                 outbox: Vec::new(),
             }]
         );
+    }
+
+    #[test]
+    fn submit_to_a_full_channel_is_dropped_and_the_game_goes_on() {
+        let mut ship = new_ship();
+        let (admiralty, channels) = channels(1);
+        let view = afloat(ORIGIN, 3, false);
+
+        assert_eq!(ship.play_round(1, 1_000, &view, TurnToken::new(10), &channels), Ok(()));
+        assert_eq!(ship.play_round(2, 1_000, &view, TurnToken::new(20), &channels), Ok(()));
+
+        let sent: Vec<_> = admiralty.rx.try_iter().collect();
+        assert_eq!(rounds_and_tokens(&sent), vec![(1, TurnToken::new(10))]);
     }
 
     #[test]
