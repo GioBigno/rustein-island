@@ -10,12 +10,13 @@ use ap_2026_common_code::shared::{IslandId, Round, TurnToken};
 use crossbeam_channel::{Receiver, Sender};
 use log::{debug, info, warn};
 
+use crate::brain::Action as BrainAction;
 use crate::protocol::{
     Action, AdmiraltyToShip, Delivered, EndReason, Event, ShipStatus, ShipToAdmiralty, ShipView, Welcome,
 };
 use crate::{OwnStatus, ShipState};
 
-/// Log taget used before `Welcome` tells the Ship its id.
+/// Log target used before `Welcome` tells the Ship its id.
 const PRE_WELCOME_LOG_TARGET: &str = "ship";
 
 /// How the game ended for this Ship.
@@ -41,8 +42,9 @@ pub enum ShipExit {
 ///
 /// # Panics
 ///
-/// Might panic only if the map in `Welcome` breaks the contract of `Map::radius`, as
-/// [`ShipState::new`] does.
+/// Might panic if the map in `Welcome` breaks the contract of `Map::radius`, as
+/// [`ShipState::new`] does, or if a cell coordinate overflows `i32`, as
+/// [`crate::brain::decide`] does. Neither can happen with a valid map.
 pub fn run_ship(rx: Receiver<AdmiraltyToShip>, tx: Sender<ShipToAdmiralty>) -> ShipExit {
     let exit = match wait_for_welcome(&rx) {
         Ok(welcome) => match Ship::new(welcome) {
@@ -72,9 +74,15 @@ fn wait_for_welcome(rx: &Receiver<AdmiraltyToShip>) -> Result<Welcome, ShipExit>
     }
 }
 
-/// Placeholder for `brain::decide`.
-fn decide(_state: &ShipState) -> Action {
-    Action::Hold
+/// Asks for the `BrainAction` from `brain::decide` and then converts it into an `Action`.
+fn decide(state: &ShipState) -> Action {
+    match crate::brain::decide(state) {
+        BrainAction::Move { to } => Action::Move { to },
+        BrainAction::Moor { island } => Action::Moor { island },
+        BrainAction::AskClue => Action::AskClue,
+        BrainAction::Declare => Action::Declare,
+        BrainAction::Hold => Action::Hold,
+    }
 }
 
 /// The time we allow ourselves to decide: 80% of the deadline, so the answer leaves in time.
