@@ -9,7 +9,7 @@
 
 mod runner;
 
-pub use runner::{ShipExit, run_ship};
+pub use runner::RusteinShip;
 pub use state::{IslandRecord, OwnStatus, ShipState, StateError};
 
 pub mod brain;

@@ -7,11 +7,13 @@ use std::time::{Duration, Instant};
 
 use ap_2026_common_code::geometry::DefaultMap;
 use ap_2026_common_code::islandtrait::island::IslandResponse;
+use ap_2026_common_code::messages::api::ship::{ShipChannelManager, ShipMessageManager};
+use ap_2026_common_code::messages::messages::communication_utils::CommsOutcome;
 use ap_2026_common_code::messages::messages::info_types::{Action, Delivered, EndReason};
 use ap_2026_common_code::messages::messages::message_types::{AdmiraltyToShip, ShipToAdmiralty};
 use ap_2026_common_code::shared::{IslandId, Round, TurnToken};
+use ap_2026_common_code::shiptrait::ship_trait::ShipTrait;
 use ap_2026_common_code::views::{Event, Rejection, ShipStatus, ShipView};
-use crossbeam_channel::{Receiver, Sender};
 use log::{debug, info, warn};
 
 use crate::brain::Action as BrainAction;
@@ -19,6 +21,28 @@ use crate::{OwnStatus, ShipState};
 
 /// Log target used before `Welcome` tells the Ship its id.
 const PRE_WELCOME_LOG_TARGET: &str = "ship";
+
+/// The Ship, as the WG [`ShipTrait`] describes it.
+pub struct RusteinShip {
+    /// The endpoints to the Admiralty, up until [`ShipTrait::run`] takes them.
+    channels: Option<ShipChannelManager<DefaultMap>>,
+}
+
+impl ShipTrait<DefaultMap> for RusteinShip {
+    fn new(channels: ShipChannelManager<DefaultMap>) -> Self {
+        Self {
+            channels: Some(channels),
+        }
+    }
+
+    /// Plays the game, if called more than once it does nothing.
+    fn run(&mut self) {
+        if let Some(channels) = self.channels.take() {
+            let exit = run_ship(channels);
+            info!(target: PRE_WELCOME_LOG_TARGET, "ship stopped: {exit:?}");
+        }
+    }
+}
 
 /// How the game ended for this Ship.
 #[must_use]
@@ -46,24 +70,30 @@ pub enum ShipExit {
 /// Might panic if the map in `Welcome` breaks the contract of `Map::radius`, as
 /// [`ShipState::new`] does, or if a cell coordinate overflows `i32`, as
 /// [`crate::brain::decide`] does. Neither can happen with a valid map.
-pub fn run_ship(rx: Receiver<AdmiraltyToShip<DefaultMap>>, tx: Sender<ShipToAdmiralty>) -> ShipExit {
-    let exit = match wait_for_welcome(&rx) {
+fn run_ship(channels: ShipChannelManager<DefaultMap>) -> ShipExit {
+    let exit = match wait_for_welcome(&channels) {
         Ok(welcome) => match Ship::new(welcome) {
-            Some(mut ship) => ship.play(&rx, &tx),
+            Some(mut ship) => ship.play(&channels),
             None => ShipExit::InvalidWelcome,
         },
         Err(exit) => exit,
     };
-    // The protocol asks a Ship that is out to drop its endpoints and return.
-    drop(tx);
-    drop(rx);
+    drop(channels);
     exit
 }
 
+/// The next message from Admiralty, or `None` once its endpoint is disconnected.
+fn receive(channels: &ShipChannelManager<DefaultMap>) -> Option<AdmiraltyToShip<DefaultMap>> {
+    match channels.receive_from_admiralty() {
+        CommsOutcome::Success(message) => message,
+        CommsOutcome::Full | CommsOutcome::TimeOut | CommsOutcome::NonExistent => None,
+    }
+}
+
 /// Waits for `Welcome`, logging and ignoring anything else.
-fn wait_for_welcome(rx: &Receiver<AdmiraltyToShip<DefaultMap>>) -> Result<AdmiraltyToShip<DefaultMap>, ShipExit> {
+fn wait_for_welcome(channels: &ShipChannelManager<DefaultMap>) -> Result<AdmiraltyToShip<DefaultMap>, ShipExit> {
     loop {
-        let Ok(message) = rx.recv() else {
+        let Some(message) = receive(channels) else {
             info!(target: PRE_WELCOME_LOG_TARGET, "channel disconnected before Welcome");
             return Err(ShipExit::ChannelClosed);
         };
@@ -145,9 +175,9 @@ impl Ship {
     }
 
     /// Handles messages until the game ends or a channel is disconnected.
-    fn play(&mut self, rx: &Receiver<AdmiraltyToShip<DefaultMap>>, tx: &Sender<ShipToAdmiralty>) -> ShipExit {
+    fn play(&mut self, channels: &ShipChannelManager<DefaultMap>) -> ShipExit {
         loop {
-            let Ok(message) = rx.recv() else {
+            let Some(message) = receive(channels) else {
                 info!(target: &self.target, "channel from the Admiralty disconnected");
                 return ShipExit::ChannelClosed;
             };
@@ -160,7 +190,7 @@ impl Ship {
                     view,
                     token,
                 } => {
-                    if let Err(exit) = self.play_round(round, deadline_ms, &view, token, tx) {
+                    if let Err(exit) = self.play_round(round, deadline_ms, &view, token, channels) {
                         return exit;
                     }
                 }
@@ -185,7 +215,7 @@ impl Ship {
         deadline_ms: u32,
         view: &ShipView,
         token: TurnToken,
-        tx: &Sender<ShipToAdmiralty>,
+        channels: &ShipChannelManager<DefaultMap>,
     ) -> Result<(), ShipExit> {
         let received = Instant::now();
         self.apply_view(round, view);
@@ -201,10 +231,17 @@ impl Ship {
             outbox: Vec::new(),
         };
         debug!(target: &self.target, "sending {submit:?}");
-        tx.send(submit).map_err(|_| {
-            info!(target: &self.target, "channel to the Admiralty disconnected");
-            ShipExit::ChannelClosed
-        })
+        match channels.send_to_admiralty(submit) {
+            CommsOutcome::Success(_) => Ok(()),
+            CommsOutcome::NonExistent => {
+                info!(target: &self.target, "channel to the Admiralty disconnected");
+                Err(ShipExit::ChannelClosed)
+            }
+            CommsOutcome::Full | CommsOutcome::TimeOut => {
+                warn!(target: &self.target, "round {round}: Submit not delivered");
+                Ok(())
+            }
+        }
     }
 
     /// Applies the events of a resolved round. The inbox is only counted.
