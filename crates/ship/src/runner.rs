@@ -272,17 +272,34 @@ mod tests {
     use std::collections::BTreeSet;
 
     use ap_2026_common_code::clues::Clue;
-    use ap_2026_common_code::geometry::{Cell, DefaultMap, Map, Terrain};
+    use ap_2026_common_code::geometry::{Cell, Map, Terrain};
     use ap_2026_common_code::shared::{Params, ShipId};
+    use ap_2026_common_code::views::KeyedSource;
     use crossbeam_channel::{Receiver, unbounded};
 
     use super::*;
-    use crate::protocol::{Outcome, Rejection};
 
     const RADIUS: u32 = 5;
     const ORIGIN: Cell = Cell { q: 0, r: 0 };
     const SHIP: ShipId = ShipId(0);
     const ISLAND: IslandId = IslandId(3);
+
+    /// A `ShipInfo` in which no Ship is in sight.
+    #[derive(Debug)]
+    struct Unseen;
+
+    impl KeyedSource for Unseen {
+        type Key = ShipId;
+        type Value = Option<Cell>;
+
+        fn iter(&self) -> Box<dyn Iterator<Item = (ShipId, &Option<Cell>)> + '_> {
+            Box::new(std::iter::empty())
+        }
+
+        fn get(&self, _key: ShipId) -> &Option<Cell> {
+            &None
+        }
+    }
 
     /// A radius-`RADIUS` sea of clear water.
     fn sea() -> DefaultMap {
@@ -290,8 +307,8 @@ mod tests {
             .expect("the disc is a complete map")
     }
 
-    fn welcome(ship: ShipId) -> Welcome {
-        Welcome {
+    fn welcome(ship: ShipId) -> AdmiraltyToShip<DefaultMap> {
+        AdmiraltyToShip::Welcome {
             ship,
             roster: ShipId::ALL.to_vec(),
             params: Params::default(),
@@ -302,7 +319,7 @@ mod tests {
 
     fn afloat(position: Cell, hull: u32, moored: bool) -> ShipView {
         ShipView {
-            view: Vec::new(),
+            ship_position: Box::new(Unseen),
             ship_status: ShipStatus::Afloat {
                 position,
                 hull,
@@ -315,7 +332,7 @@ mod tests {
 
     fn sunk(sunk_round: Round) -> ShipView {
         ShipView {
-            view: Vec::new(),
+            ship_position: Box::new(Unseen),
             ship_status: ShipStatus::Sunk {
                 sunk_round,
                 full_strength_clues_at_sinking: 0,
@@ -323,7 +340,7 @@ mod tests {
         }
     }
 
-    fn round_open(round: Round, nonce: u64) -> AdmiraltyToShip {
+    fn round_open(round: Round, nonce: u64) -> AdmiraltyToShip<DefaultMap> {
         AdmiraltyToShip::RoundOpen {
             round,
             deadline_ms: 1_000,
@@ -332,35 +349,30 @@ mod tests {
         }
     }
 
-    fn round_result(round: Round, events: Vec<Event>, inbox: Vec<Delivered>) -> AdmiraltyToShip {
+    fn round_result(
+        round: Round,
+        events: Vec<Event>,
+        inbox: Vec<Delivered>,
+        rejected: Option<Rejection>,
+    ) -> AdmiraltyToShip<DefaultMap> {
         AdmiraltyToShip::RoundResult {
             round,
-            view: afloat(ORIGIN, 3, false),
             events,
             inbox,
+            rejected,
         }
     }
 
-    fn game_over(round: Round, reason: EndReason) -> AdmiraltyToShip {
+    fn game_over(round: Round, reason: EndReason) -> AdmiraltyToShip<DefaultMap> {
         AdmiraltyToShip::GameOver {
             round,
             reason,
-            outcome: Some(Outcome),
-        }
-    }
-
-    /// The `Submit` the Ship must send for `RoundOpen { round, token: nonce }`.
-    fn hold(round: Round, nonce: u64) -> ShipToAdmiralty {
-        ShipToAdmiralty::Submit {
-            round,
-            token: TurnToken::new(nonce),
-            action: Action::Hold,
-            outbox: Vec::new(),
+            outcome: None,
         }
     }
 
     /// Runs a Ship on `messages`, then on a closed channel, and returns how it ended and what it sent.
-    fn run(messages: Vec<AdmiraltyToShip>) -> (ShipExit, Vec<ShipToAdmiralty>) {
+    fn run(messages: Vec<AdmiraltyToShip<DefaultMap>>) -> (ShipExit, Vec<ShipToAdmiralty>) {
         let (to_ship, ship_rx) = unbounded();
         let (ship_tx, from_ship) = unbounded();
         for message in messages {
@@ -374,6 +386,20 @@ mod tests {
     /// Every message left in `rx`; its sender must already be gone.
     fn drain(rx: &Receiver<ShipToAdmiralty>) -> Vec<ShipToAdmiralty> {
         rx.try_iter().collect()
+    }
+
+    /// The round and token of every `Submit`; panics if one carries letters, which the Ship never sends.
+    fn rounds_and_tokens(sent: &[ShipToAdmiralty]) -> Vec<(Round, TurnToken)> {
+        sent.iter()
+            .map(
+                |ShipToAdmiralty::Submit {
+                     round, token, outbox, ..
+                 }| {
+                    assert!(outbox.is_empty(), "the Ship sent letters");
+                    (*round, token.clone())
+                },
+            )
+            .collect()
     }
 
     fn new_ship() -> Ship {
@@ -390,54 +416,67 @@ mod tests {
         let (exit, sent) = run(vec![
             round_open(1, 10),
             game_over(1, EndReason::RoundCap),
-            AdmiraltyToShip::Welcome(welcome(SHIP)),
+            welcome(SHIP),
             round_open(2, 20),
         ]);
 
         assert_eq!(exit, ShipExit::ChannelClosed);
-        assert_eq!(sent, vec![hold(2, 20)]);
+        assert_eq!(rounds_and_tokens(&sent), vec![(2, TurnToken::new(20))]);
     }
 
     #[test]
     fn welcome_without_a_corner_is_invalid() {
-        let (exit, sent) = run(vec![AdmiraltyToShip::Welcome(welcome(ShipId(6))), round_open(1, 10)]);
+        let (exit, sent) = run(vec![welcome(ShipId(6)), round_open(1, 10)]);
 
         assert_eq!(exit, ShipExit::InvalidWelcome);
         assert_eq!(sent, Vec::new());
     }
 
     #[test]
+    fn ship_is_built_only_from_welcome() {
+        assert!(Ship::new(round_open(1, 10)).is_none());
+        assert!(Ship::new(game_over(1, EndReason::RoundCap)).is_none());
+    }
+
+    #[test]
     fn each_round_open_gets_one_submit_with_its_round_and_token() {
         let (exit, sent) = run(vec![
-            AdmiraltyToShip::Welcome(welcome(SHIP)),
+            welcome(SHIP),
             round_open(1, 11),
-            round_result(1, Vec::new(), Vec::new()),
+            round_result(1, Vec::new(), Vec::new(), None),
             round_open(2, 22),
-            round_result(2, Vec::new(), Vec::new()),
+            round_result(2, Vec::new(), Vec::new(), None),
             round_open(3, 33),
         ]);
 
         assert_eq!(exit, ShipExit::ChannelClosed);
-        assert_eq!(sent, vec![hold(1, 11), hold(2, 22), hold(3, 33)]);
+        assert_eq!(
+            rounds_and_tokens(&sent),
+            vec![
+                (1, TurnToken::new(11)),
+                (2, TurnToken::new(22)),
+                (3, TurnToken::new(33))
+            ]
+        );
     }
 
     #[test]
     fn game_over_ends_the_game_and_nothing_is_sent_after_it() {
         for reason in [EndReason::Sunk, EndReason::Declared, EndReason::RoundCap] {
             let (exit, sent) = run(vec![
-                AdmiraltyToShip::Welcome(welcome(SHIP)),
+                welcome(SHIP),
                 round_open(1, 10),
                 game_over(1, reason),
                 round_open(2, 20),
             ]);
 
             assert_eq!(exit, ShipExit::GameOver(reason));
-            assert_eq!(sent, vec![hold(1, 10)]);
+            assert_eq!(rounds_and_tokens(&sent), vec![(1, TurnToken::new(10))]);
         }
     }
 
     #[test]
-    fn second_welcome_rejected_and_letters_do_not_stop_the_game() {
+    fn second_welcome_rejection_and_letters_do_not_stop_the_game() {
         let letter = Delivered {
             round: 1,
             from: ShipId(1),
@@ -448,20 +487,19 @@ mod tests {
             text: "the Treasure is here".to_owned(),
         };
         let (exit, sent) = run(vec![
-            AdmiraltyToShip::Welcome(welcome(SHIP)),
+            welcome(SHIP),
             round_open(1, 10),
-            AdmiraltyToShip::Rejected {
-                round: 1,
-                reason: Rejection::StaleToken,
-            },
-            AdmiraltyToShip::Welcome(welcome(ShipId(1))),
-            round_result(1, Vec::new(), vec![letter]),
+            welcome(ShipId(1)),
+            round_result(1, Vec::new(), vec![letter], Some(Rejection::NotANeighbour)),
             round_open(2, 20),
             game_over(2, EndReason::RoundCap),
         ]);
 
         assert_eq!(exit, ShipExit::GameOver(EndReason::RoundCap));
-        assert_eq!(sent, vec![hold(1, 10), hold(2, 20)]);
+        assert_eq!(
+            rounds_and_tokens(&sent),
+            vec![(1, TurnToken::new(10)), (2, TurnToken::new(20))]
+        );
     }
 
     #[test]
@@ -469,11 +507,7 @@ mod tests {
         let (to_ship, ship_rx) = unbounded();
         let (ship_tx, from_ship) = unbounded();
         drop(from_ship);
-        for message in [
-            AdmiraltyToShip::Welcome(welcome(SHIP)),
-            round_open(1, 10),
-            game_over(1, EndReason::RoundCap),
-        ] {
+        for message in [welcome(SHIP), round_open(1, 10), game_over(1, EndReason::RoundCap)] {
             to_ship.send(message).expect("the Ship's receiver is alive");
         }
 
@@ -484,21 +518,41 @@ mod tests {
     fn endpoints_are_dropped_on_return() {
         let (to_ship, ship_rx) = unbounded();
         let (ship_tx, from_ship) = unbounded();
-        to_ship
-            .send(game_over(0, EndReason::Declared))
-            .expect("the Ship's receiver is alive");
-        to_ship
-            .send(AdmiraltyToShip::Welcome(welcome(SHIP)))
-            .expect("the Ship's receiver is alive");
-        to_ship
-            .send(game_over(1, EndReason::Declared))
-            .expect("the Ship's receiver is alive");
+        for message in [
+            game_over(0, EndReason::Declared),
+            welcome(SHIP),
+            game_over(1, EndReason::Declared),
+        ] {
+            to_ship.send(message).expect("the Ship's receiver is alive");
+        }
 
         assert_eq!(run_ship(ship_rx, ship_tx), ShipExit::GameOver(EndReason::Declared));
         assert!(from_ship.recv().is_err(), "the Ship's sender is still alive");
         assert!(
             to_ship.send(round_open(2, 20)).is_err(),
             "the Ship's receiver is still alive"
+        );
+    }
+
+    #[test]
+    fn round_open_view_is_applied_before_deciding() {
+        let mut ship = new_ship();
+        let (tx, rx) = unbounded();
+        let cell = Cell { q: -1, r: 1 };
+
+        let result = ship.play_round(6, 1_000, &afloat(cell, 2, false), TurnToken::new(60), &tx);
+
+        assert_eq!(result, Ok(()));
+        assert_eq!(ship.state.round(), 6);
+        assert_eq!(ship.state.position(), cell);
+        assert_eq!(
+            drain(&rx),
+            vec![ShipToAdmiralty::Submit {
+                round: 6,
+                token: TurnToken::new(60),
+                action: decide(&ship.state),
+                outbox: Vec::new(),
+            }]
         );
     }
 
@@ -516,24 +570,11 @@ mod tests {
     }
 
     #[test]
-    fn round_open_view_is_applied_before_deciding() {
-        let mut ship = new_ship();
-        let (tx, rx) = unbounded();
-        let cell = Cell { q: -1, r: 1 };
-
-        let result = ship.play_round(6, 1_000, &afloat(cell, 2, false), TurnToken::new(60), &tx);
-
-        assert_eq!(result, Ok(()));
-        assert_eq!(ship.state.round(), 6);
-        assert_eq!(ship.state.position(), cell);
-        assert_eq!(drain(&rx), vec![hold(6, 60)]);
-    }
-
-    #[test]
     fn moored_event_then_unmoored_view() {
         let mut ship = new_ship();
 
-        ship.apply_result(1, &afloat(ORIGIN, 3, true), &[Event::Moored { island: ISLAND }], &[]);
+        ship.apply_result(1, &[Event::Moored { island: ISLAND }], &[], None);
+        ship.apply_view(1, &afloat(ORIGIN, 3, true));
         assert_eq!(ship.state.moored_at(), Some(ISLAND));
         assert!(ship.state.islands().contains_key(&ISLAND));
 
@@ -670,11 +711,8 @@ mod tests {
             text: "secret text".to_owned(),
         };
 
-        assert_eq!(
-            summary(&AdmiraltyToShip::Welcome(welcome(ShipId(4)))),
-            "Welcome for ShipId(4)"
-        );
-        let text = summary(&round_result(2, Vec::new(), vec![letter.clone(), letter]));
+        assert_eq!(summary(&welcome(ShipId(4))), "Welcome for ShipId(4)");
+        let text = summary(&round_result(2, Vec::new(), vec![letter.clone(), letter], None));
         assert!(text.contains("round: 2"), "{text}");
         assert!(text.contains("inbox: 2 letters"), "{text}");
         assert!(!text.contains("secret text"), "{text}");
