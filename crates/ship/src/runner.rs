@@ -60,8 +60,6 @@ enum ShipExit {
     ChannelClosed,
     /// `Welcome` described a game the Ship can't play, (e.g. an id with no corner).
     InvalidWelcome,
-    /// A `RoundResult` said that the ship has sunk.
-    Sunk,
 }
 
 /// Runs a Ship until it sinks or the game is over.
@@ -70,9 +68,8 @@ enum ShipExit {
 /// gets exactly one `Submit` with that `RoundOpen`'s round and token. Letters from other Ships
 /// are counted and thrown away. Every message sent or received is logged with target `ship::<id>`.
 ///
-/// Returns when `GameOver` arrives, when a `RoundResult` reports that the ship has sunk, when either
-/// endpoint is disconnected, or when `Welcome` can't initialise the state. It sends nothing
-/// after that.
+/// Returns when `GameOver` arrives, when either endpoint is disconnected, or when `Welcome`
+/// can't initialise the state. It sends nothing after that.
 ///
 /// # Panics
 ///
@@ -208,12 +205,7 @@ impl ShipSession {
                     events,
                     inbox,
                     rejected,
-                } => {
-                    if self.apply_result(round, &events, &inbox, rejected) {
-                        info!(target: &self.target, "the ship has sunk in round {round}");
-                        return ShipExit::Sunk;
-                    }
-                }
+                } => self.apply_result(round, &events, &inbox, rejected),
                 AdmiraltyToShip::GameOver { round, reason, .. } => {
                     info!(target: &self.target, "game over in round {round}: {reason:?}");
                     return ShipExit::GameOver(reason);
@@ -258,14 +250,8 @@ impl ShipSession {
         }
     }
 
-    /// Applies the events of a resolved round. The inbox is only counted. Returns whether the ship has sunk.
-    fn apply_result(
-        &mut self,
-        round: Round,
-        events: &[Event],
-        inbox: &[Delivered],
-        rejected: Option<Rejection>,
-    ) -> bool {
+    /// Applies the events of a resolved round. The inbox is only counted.
+    fn apply_result(&mut self, round: Round, events: &[Event], inbox: &[Delivered], rejected: Option<Rejection>) {
         if let Some(reason) = rejected {
             warn!(target: &self.target, "submission for round {round} rejected: {reason:?}");
         }
@@ -275,10 +261,6 @@ impl ShipSession {
         if !inbox.is_empty() {
             debug!(target: &self.target, "round {round}: discarded {} letters from rivals", inbox.len());
         }
-        let me = self.state.id();
-        events
-            .iter()
-            .any(|event| matches!(event, Event::Sunk { ship, .. } if *ship == me))
     }
 
     /// Copies our position, hull and mooring into the state.
@@ -571,55 +553,6 @@ mod tests {
             rounds_and_tokens(&sent),
             vec![(1, TurnToken::new(10)), (2, TurnToken::new(20))]
         );
-    }
-
-    #[test]
-    fn own_sinking_ends_the_game_and_nothing_is_sent_after_it() {
-        for by in [Some(ShipId(1)), None] {
-            let (exit, sent) = run(vec![
-                welcome(SHIP),
-                round_open(1, 10),
-                round_result(1, vec![Event::Sunk { ship: SHIP, by }], Vec::new(), None),
-                round_open(2, 20),
-            ]);
-
-            assert_eq!(exit, ShipExit::Sunk, "sunk by {by:?}");
-            assert_eq!(rounds_and_tokens(&sent), vec![(1, TurnToken::new(10))]);
-        }
-    }
-
-    #[test]
-    fn another_ship_sinking_does_not_end_the_game() {
-        let (exit, sent) = run(vec![
-            welcome(SHIP),
-            round_open(1, 10),
-            round_result(
-                1,
-                vec![Event::Sunk {
-                    ship: ShipId(1),
-                    by: Some(SHIP),
-                }],
-                Vec::new(),
-                None,
-            ),
-            round_open(2, 20),
-        ]);
-
-        assert_eq!(exit, ShipExit::ChannelClosed);
-        assert_eq!(
-            rounds_and_tokens(&sent),
-            vec![(1, TurnToken::new(10)), (2, TurnToken::new(20))]
-        );
-    }
-
-    #[test]
-    fn apply_result_reports_only_our_own_sinking() {
-        let mut ship = new_ship();
-        let sunk = |ship| Event::Sunk { ship, by: None };
-
-        assert!(!ship.apply_result(1, &[], &[], None));
-        assert!(!ship.apply_result(1, &[sunk(ShipId(1)), sunk(ShipId(5))], &[], None));
-        assert!(ship.apply_result(1, &[sunk(ShipId(1)), sunk(SHIP)], &[], None));
     }
 
     #[test]
