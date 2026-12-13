@@ -574,6 +574,55 @@ mod tests {
     }
 
     #[test]
+    fn own_sinking_ends_the_game_and_nothing_is_sent_after_it() {
+        for by in [Some(ShipId(1)), None] {
+            let (exit, sent) = run(vec![
+                welcome(SHIP),
+                round_open(1, 10),
+                round_result(1, vec![Event::Sunk { ship: SHIP, by }], Vec::new(), None),
+                round_open(2, 20),
+            ]);
+
+            assert_eq!(exit, ShipExit::Sunk, "sunk by {by:?}");
+            assert_eq!(rounds_and_tokens(&sent), vec![(1, TurnToken::new(10))]);
+        }
+    }
+
+    #[test]
+    fn another_ship_sinking_does_not_end_the_game() {
+        let (exit, sent) = run(vec![
+            welcome(SHIP),
+            round_open(1, 10),
+            round_result(
+                1,
+                vec![Event::Sunk {
+                    ship: ShipId(1),
+                    by: Some(SHIP),
+                }],
+                Vec::new(),
+                None,
+            ),
+            round_open(2, 20),
+        ]);
+
+        assert_eq!(exit, ShipExit::ChannelClosed);
+        assert_eq!(
+            rounds_and_tokens(&sent),
+            vec![(1, TurnToken::new(10)), (2, TurnToken::new(20))]
+        );
+    }
+
+    #[test]
+    fn apply_result_reports_only_our_own_sinking() {
+        let mut ship = new_ship();
+        let sunk = |ship| Event::Sunk { ship, by: None };
+
+        assert!(!ship.apply_result(1, &[], &[], None));
+        assert!(!ship.apply_result(1, &[sunk(ShipId(1)), sunk(ShipId(5))], &[], None));
+        assert!(ship.apply_result(1, &[sunk(ShipId(1)), sunk(SHIP)], &[], None));
+    }
+
+    #[test]
     fn closed_channel_to_the_admiralty_ends_the_game() {
         let (admiralty, ship) = channels(16);
         send_all(
