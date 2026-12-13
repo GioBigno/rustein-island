@@ -8,9 +8,9 @@ Group project for the **Advanced Programming** course (A.Y. 2026/2027), implemen
 
 | Component | Crate | Description | Status | Contributors |
 | :--- | :--- | :--- | :--- | :--- |
-| **Chart** | [`rustein-island-chart`](crates/chart) | Deterministic Archipelago game engine | Work in progress | Giorgio Bignotti |
+| **Chart** | [`rustein-island-chart`](crates/chart) | Deterministic Archipelago game engine | Work in progress | Giorgio |
 | **Admiralty** | [`rustein-island-admiralty`](crates/admiralty) | Authoritative referee | Not started | — |
-| **Ship** | [`rustein-island-ship`](crates/ship) | Autonomous ship | Not started | — |
+| **Ship** | [`rustein-island-ship`](crates/ship) | Autonomous ship | Work in progress | Francesco, Armando, Mattia |
 | **Islands** | [`rustein-island-islands`](crates/islands) | Island implementations | Not started | — |
 | **Cartographer** | [`rustein-island-cartographer`](crates/cartographer) | Privileged spectator and interactive game controller | Not started | — |
 | **Harness** | [`rustein-island-harness`](crates/harness) | Harness wiring Chart, Admiralty, Ships, Islands, and optional Cartographer | Not started | — |
