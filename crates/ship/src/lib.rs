@@ -6,6 +6,7 @@
 //! [`brain`] decides, from that memory, which action to submit each round.
 #![deny(unsafe_code)]
 #![deny(clippy::pedantic)]
+#![allow(clippy::assert_is_empty)]
 
 mod runner;
 

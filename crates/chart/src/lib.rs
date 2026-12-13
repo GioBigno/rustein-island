@@ -1,5 +1,6 @@
 #![deny(unsafe_code)]
 #![deny(clippy::pedantic)]
+#![allow(clippy::assert_is_empty)]
 
 use ap_2026_common_code::clues::{Axis, Bound, Clue};
 use ap_2026_common_code::geometry::{Cell, DefaultMap, Map, Terrain};
