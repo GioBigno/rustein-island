@@ -36,6 +36,12 @@ impl ShipTrait<DefaultMap> for RusteinShip {
     }
 
     /// Plays the game, if called more than once it does nothing.
+    ///
+    /// # Panics
+    ///
+    /// Might panic because of `run_ship`, if the map in `Welcome` breaks the contract of `Map::radius`, as
+    /// [`ShipState::new`] does, or if a cell coordinate overflows `i32`, as
+    /// [`crate::brain::decide`] does. Neither can happen with a valid map.
     fn run(&mut self) {
         if let Some(channels) = self.channels.take() {
             let exit = run_ship(channels);
@@ -47,13 +53,15 @@ impl ShipTrait<DefaultMap> for RusteinShip {
 /// How the game ended for this Ship.
 #[must_use]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ShipExit {
+enum ShipExit {
     /// The Admiralty sent `GameOver`.
     GameOver(EndReason),
     /// One of the two channel endpoints was closed.
     ChannelClosed,
     /// `Welcome` described a game the Ship can't play, (e.g. an id with no corner).
     InvalidWelcome,
+    /// A `RoundResult` said that the ship has sunk.
+    Sunk,
 }
 
 /// Runs a Ship until it sinks or the game is over.
@@ -62,8 +70,9 @@ pub enum ShipExit {
 /// gets exactly one `Submit` with that `RoundOpen`'s round and token. Letters from other Ships
 /// are counted and thrown away. Every message sent or received is logged with target `ship::<id>`.
 ///
-/// Returns when `GameOver` arrives, when either endpoint is disconnected, or when `Welcome`
-/// can't initialise the state. It never sends anything after `GameOver`.
+/// Returns when `GameOver` arrives, when a `RoundResult` reports that the ship has sunk, when either
+/// endpoint is disconnected, or when `Welcome` can't initialise the state. It sends nothing
+/// after that.
 ///
 /// # Panics
 ///
@@ -72,7 +81,7 @@ pub enum ShipExit {
 /// [`crate::brain::decide`] does. Neither can happen with a valid map.
 fn run_ship(channels: ShipChannelManager<DefaultMap>) -> ShipExit {
     let exit = match wait_for_welcome(&channels) {
-        Ok(welcome) => match Ship::new(welcome) {
+        Ok(welcome) => match ShipSession::new(welcome) {
             Some(mut ship) => ship.play(&channels),
             None => ShipExit::InvalidWelcome,
         },
@@ -138,7 +147,7 @@ fn summary(message: &AdmiraltyToShip<DefaultMap>) -> String {
 }
 
 /// A Ship that has received `Welcome`.
-struct Ship {
+struct ShipSession {
     /// What the Ship knows.
     state: ShipState,
     /// Log target, `ship::<id>`.
@@ -147,7 +156,7 @@ struct Ship {
     moored_at: Option<IslandId>,
 }
 
-impl Ship {
+impl ShipSession {
     /// Builds the state from `Welcome`, or logs why it can't.
     fn new(welcome: AdmiraltyToShip<DefaultMap>) -> Option<Self> {
         let AdmiraltyToShip::Welcome {
@@ -199,7 +208,12 @@ impl Ship {
                     events,
                     inbox,
                     rejected,
-                } => self.apply_result(round, &events, &inbox, rejected),
+                } => {
+                    if self.apply_result(round, &events, &inbox, rejected) {
+                        info!(target: &self.target, "the ship has sunk in round {round}");
+                        return ShipExit::Sunk;
+                    }
+                }
                 AdmiraltyToShip::GameOver { round, reason, .. } => {
                     info!(target: &self.target, "game over in round {round}: {reason:?}");
                     return ShipExit::GameOver(reason);
@@ -244,8 +258,14 @@ impl Ship {
         }
     }
 
-    /// Applies the events of a resolved round. The inbox is only counted.
-    fn apply_result(&mut self, round: Round, events: &[Event], inbox: &[Delivered], rejected: Option<Rejection>) {
+    /// Applies the events of a resolved round. The inbox is only counted. Returns whether the ship has sunk.
+    fn apply_result(
+        &mut self,
+        round: Round,
+        events: &[Event],
+        inbox: &[Delivered],
+        rejected: Option<Rejection>,
+    ) -> bool {
         if let Some(reason) = rejected {
             warn!(target: &self.target, "submission for round {round} rejected: {reason:?}");
         }
@@ -255,6 +275,10 @@ impl Ship {
         if !inbox.is_empty() {
             debug!(target: &self.target, "round {round}: discarded {} letters from rivals", inbox.len());
         }
+        let me = self.state.id();
+        events
+            .iter()
+            .any(|event| matches!(event, Event::Sunk { ship, .. } if *ship == me))
     }
 
     /// Copies our position, hull and mooring into the state.
@@ -449,8 +473,8 @@ mod tests {
             .collect()
     }
 
-    fn new_ship() -> Ship {
-        Ship::new(welcome(SHIP)).expect("valid Welcome")
+    fn new_ship() -> ShipSession {
+        ShipSession::new(welcome(SHIP)).expect("valid Welcome")
     }
 
     #[test]
@@ -481,8 +505,8 @@ mod tests {
 
     #[test]
     fn ship_is_built_only_from_welcome() {
-        assert!(Ship::new(round_open(1, 10)).is_none());
-        assert!(Ship::new(game_over(1, EndReason::RoundCap)).is_none());
+        assert!(ShipSession::new(round_open(1, 10)).is_none());
+        assert!(ShipSession::new(game_over(1, EndReason::RoundCap)).is_none());
     }
 
     #[test]
