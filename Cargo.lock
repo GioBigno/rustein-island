@@ -515,6 +515,7 @@ name = "rustein-island-ship"
 version = "0.1.0"
 dependencies = [
  "ap-2026-common-code",
+ "log",
  "proptest",
 ]
 

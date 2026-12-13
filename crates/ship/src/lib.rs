@@ -7,9 +7,12 @@
 #![deny(unsafe_code)]
 #![deny(clippy::pedantic)]
 
+mod runner;
+
+pub use runner::RusteinShip;
+pub use state::{IslandRecord, OwnStatus, ShipState, StateError};
+
 pub mod brain;
 pub mod navigation;
 pub mod pathfinding;
 pub mod state;
-
-pub use state::{IslandRecord, OwnStatus, ShipState, StateError};
