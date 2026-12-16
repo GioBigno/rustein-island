@@ -1,0 +1,328 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rustein Ship Documentation</title>
+<meta name="description" content="Technical documentation of the Rustein Island ship: architecture, game loop, state model, decision logic, wind-aware pathfinding, logging and tests.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Special+Elite&family=Courier+Prime:wght@400;700&family=JetBrains+Mono&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light;--paper:#f7f5ef;--ink:#1b1b1b;--soft:#5b574f;--zone:#ece7da;--line:#0000002e;--red:#b3122b;--manila:#e6d3a3}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;color:var(--ink);font:16px/1.65 "Courier Prime",ui-monospace,monospace;overflow-x:clip;background-color:#3a2618;background-image:repeating-linear-gradient(92deg,#ffffff08 0 2px,#0000 2px 9px,#00000014 9px 11px,#0000 11px 23px),linear-gradient(180deg,#4a3120,#2e1d12)}
+h1,h2,h3{font-family:"Special Elite","Courier Prime",monospace;font-weight:400;line-height:1.15}
+h2{font-size:clamp(24px,3vw,30px);margin:52px 0 12px;padding-top:12px;border-top:2px dashed var(--ink)}
+h3{font-size:19px;margin:26px 0 8px}
+p,li{max-width:72ch}
+a{color:var(--red)}
+code,pre{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:.86em}
+code{background:var(--zone);padding:1px 5px;border-radius:4px;overflow-wrap:anywhere}
+pre{background:var(--zone);padding:14px 16px;border-radius:10px;overflow-x:auto;line-height:1.5;border-left:4px solid var(--ink)}
+pre code{background:none;padding:0}
+header{position:relative;max-width:1100px;margin:32px auto 0;padding:clamp(24px,4vw,44px) clamp(20px,4vw,48px) 30px;background:var(--manila);border-radius:18px 18px 0 0;box-shadow:0 10px 30px #0008}
+.case{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px;border-bottom:3px double var(--ink);padding-bottom:12px;font-size:14px}
+.case b{display:block;letter-spacing:.02em}
+.class{margin:16px 0 0;font-family:"Special Elite",monospace}
+.x{background:var(--ink);color:transparent;border-radius:2px;padding:0 .2em;user-select:none}
+header h1{font-size:clamp(40px,6vw,60px);margin:10px 0 8px}
+header p{margin:0;max-width:64ch}
+.stamp{position:absolute;right:clamp(16px,4vw,48px);top:clamp(96px,12vw,120px);font-family:"Special Elite",monospace;color:var(--red);border:4px solid var(--red);border-radius:8px;padding:6px 16px;font-size:clamp(20px,3vw,30px);transform:rotate(-9deg);opacity:.85;letter-spacing:.05em}
+header nav{display:flex;flex-wrap:wrap;gap:10px;margin-top:20px}
+header nav a{background:var(--ink);color:#fff;padding:10px 22px;border-radius:999px;text-decoration:none;font-weight:700;min-height:44px;display:inline-flex;align-items:center}
+header nav a:hover{background:var(--red)}
+header nav a:focus-visible{outline:3px solid var(--red);outline-offset:3px}
+.toc{display:flex;gap:4px;overflow-x:auto;max-width:1100px;margin:0 auto;padding:10px clamp(12px,2vw,24px) 0;background:var(--manila);white-space:nowrap;scrollbar-width:none}
+.toc a{flex:none;text-decoration:none;color:var(--ink);background:#f1e6c6;border:1px solid #0000002a;border-bottom:0;padding:10px 11px;border-radius:12px 12px 0 0;min-height:44px;display:inline-flex;align-items:center;font:700 15px/1.2 "Courier Prime",monospace}
+.toc{align-items:flex-end}
+.toc a{transform:translateY(7px);background:#e9dab3;color:#4a4436;transition:transform .2s,background .2s,color .2s}
+.toc a:hover,.toc a:focus-visible{transform:translateY(3px);color:var(--red);outline:none}
+.toc a.on{transform:none;padding-bottom:15px;box-shadow:0 -3px 8px #0000001a}
+@media(prefers-reduced-motion:reduce){.toc a{transition:none}}
+@media(min-width:900px){.toc{position:sticky;top:0;z-index:3;justify-content:center}}
+main{max-width:1100px;margin:0 auto 48px;padding:20px clamp(20px,4vw,56px) 40px;background:var(--paper);border-radius:0 0 18px 18px;box-shadow:0 14px 34px #0009}
+@media(max-width:1140px){header,.toc,main{margin-left:12px;margin-right:12px}header{margin-top:16px}}
+html{scroll-padding-top:64px}
+.facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:12px;margin:22px 0 0}
+.facts div{border:2px solid var(--ink);border-radius:12px;padding:14px 16px}
+.facts b{display:block;font:400 38px/1 "Special Elite",monospace;color:var(--red);margin-bottom:6px}
+.facts span{font-size:14px;color:var(--soft)}
+.flow{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,125px),1fr));gap:10px;margin:18px 0}
+.flow div{background:#fff;border:1px solid var(--line);border-top:4px solid var(--red);border-radius:10px;padding:12px;font-size:14px;box-shadow:0 2px 0 #0000000f}
+.flow b{display:block;font-family:"Special Elite",monospace;font-size:15px;margin-bottom:4px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:15px;margin:10px 0}
+th,td{border-bottom:1px dashed var(--line);padding:9px 10px;text-align:left;vertical-align:top}
+th{font-family:"Special Elite",monospace;font-weight:400;border-bottom:2px solid var(--ink)}
+td:first-child code{white-space:nowrap}
+ol.rules li{margin:6px 0}
+.note{border:2px dashed var(--red);border-radius:12px;padding:10px 14px;margin:14px 0}
+footer{border-top:3px double var(--ink);margin-top:52px;padding-top:14px;font-size:14px;color:var(--soft)}
+.sign{display:flex;align-items:flex-end;gap:6px;margin-top:10px}
+.crab{width:120px;height:auto;flex:none}
+.end{display:inline-block;margin:0 0 22px;font-family:"Special Elite",monospace;color:var(--red);border:3px solid var(--red);border-radius:8px;padding:4px 12px;transform:rotate(-3deg)}
+@media(min-width:901px){.facts{grid-template-columns:repeat(4,minmax(0,1fr))}.flow{grid-template-columns:repeat(6,minmax(0,1fr))}}
+.toc .n{display:none}
+@media(max-width:900px){
+  .stamp{position:static;display:inline-block;margin:8px 0 14px}
+  .facts{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .flow{grid-template-columns:repeat(3,minmax(0,1fr))}
+  header,main{margin-left:10px;margin-right:10px}
+  main,header{padding-right:30px}
+  header{border-radius:16px 16px 0 0}
+  main{border-radius:0 0 16px 16px}
+  .toc{position:fixed;right:0;top:50%;transform:translateY(-50%);z-index:10;flex-direction:column;align-items:flex-end;gap:5px;margin:0;padding:0;background:none;max-width:none;overflow:visible}
+  .toc .t{display:none}.toc .n{display:inline}
+  .toc a,.toc a:hover,.toc a:focus-visible{width:24px;min-height:42px;justify-content:center;padding:0;border:1px solid #0000002a;border-right:0;border-radius:9px 0 0 9px;font:700 14px/1 "Special Elite",monospace;transform:none;box-shadow:-2px 2px 5px #00000040;transition:width .2s}
+  .toc a.on{width:34px;padding:0;box-shadow:-3px 3px 8px #00000059}
+}
+@media(max-width:600px){
+  body{font-size:15px}
+  header,main{margin-left:8px;margin-right:8px}
+  header{padding:18px 26px 22px 14px}
+  main{padding:14px 26px 30px 14px}
+  .case{grid-template-columns:1fr;font-size:12.5px}.case div{text-align:left!important}
+  header h1{font-size:36px}
+  .facts{gap:8px}.facts div{padding:10px 12px}.facts b{font-size:28px}.facts span{font-size:13px}
+  .flow{grid-template-columns:repeat(2,minmax(0,1fr))}
+  h2{font-size:22px;margin-top:40px}
+  table{font-size:12.5px;line-height:1.45}
+  th,td{padding:6px 5px}
+  td code{font-size:11.5px;padding:0 3px}
+  td:first-child code{white-space:normal;overflow-wrap:normal}
+  pre{font-size:11px;padding:10px}
+}
+@media(max-width:380px){.facts,.flow{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="case">
+    <div><b>ARCHIPELAGO ARCHIVE</b>Rustein Island group, naval affairs</div>
+    <div style="text-align:right"><b>File no. RI-SHIP-2026</b>Advanced Programming 2026/27</div>
+  </div>
+  <p class="class">Classification: <span class="x">restricted</span> Declassified for public review.</p>
+  <h1>Rustein Ship</h1>
+  <span class="stamp">DECLASSIFIED</span>
+  <p>Technical documentation of the Ship built by the Rustein Island group for the Archipelago game. The Ship plays a full game on its own: it collects Clues from the Islands, narrows down the Treasure cell and sails there with a wind-aware route.</p>
+  <nav>
+    <a href="https://github.com/GioBigno/rustein-island/tree/dev/crates/ship">Source on GitHub</a>
+  </nav>
+</header>
+
+<div class="toc">
+  <a href="#structure" aria-label="File structure"><span class="n">0</span><span class="t">File structure</span></a>
+  <a href="#architecture" aria-label="Architecture"><span class="n">1</span><span class="t">Architecture</span></a>
+  <a href="#loop" aria-label="Game loop"><span class="n">2</span><span class="t">Game loop</span></a>
+  <a href="#state" aria-label="State model"><span class="n">3</span><span class="t">State model</span></a>
+  <a href="#brain" aria-label="Decision logic"><span class="n">4</span><span class="t">Decision logic</span></a>
+  <a href="#route" aria-label="Navigation"><span class="n">5</span><span class="t">Navigation</span></a>
+  <a href="#logging" aria-label="Logging"><span class="n">6</span><span class="t">Logging</span></a>
+  <a href="#tests" aria-label="Tests"><span class="n">7</span><span class="t">Tests</span></a>
+  <a href="#limits" aria-label="Roadmap"><span class="n">8</span><span class="t">Roadmap</span></a>
+</div>
+
+<main>
+
+<div class="facts">
+  <div><b>130</b><span>tests: 124 unit, 6 full-game integration</span></div>
+  <div><b>5</b><span>decision rules, checked in a fixed order</span></div>
+  <div><b>A*</b><span>route search over cell and round, wind-aware</span></div>
+  <div><b>0</b><span><code>unsafe</code> blocks; clippy pedantic is denied</span></div>
+</div>
+
+<h2 id="structure">0. File structure</h2>
+<p>The Ship lives in the <code>rustein-island-ship</code> crate (<code>crates/ship</code>). Only <code>RusteinShip</code> and the state types are needed from outside; the rest is split by job.</p>
+<div class="scroll"><table>
+  <tr><th>File</th><th>What it holds</th></tr>
+  <tr><td><code>lib.rs</code></td><td>Entry point. Exports <code>RusteinShip</code>, <code>ShipState</code>, <code>OwnStatus</code>, <code>IslandRecord</code>, <code>StateError</code> and the public modules.</td></tr>
+  <tr><td><code>runner.rs</code></td><td><code>RusteinShip</code>, the implementation of the WG <code>ShipTrait</code>: talks to the Admiralty over the WG channels and runs the game loop.</td></tr>
+  <tr><td><code>state.rs</code></td><td><code>ShipState</code>: what the Ship knows (position, hull, Islands visited, certain Clues, candidate Treasure cells).</td></tr>
+  <tr><td><code>brain.rs</code></td><td><code>decide</code>: picks one action per round from the state.</td></tr>
+  <tr><td><code>navigation.rs</code></td><td><code>next_step</code>, anchorage cells and distances: turns the map into input for the planner.</td></tr>
+  <tr><td><code>pathfinding.rs</code></td><td><code>plan</code>: A* search over <code>(cell, round)</code> that respects the wind and prices rocks.</td></tr>
+  <tr><td><code>tests/</code></td><td>Integration tests: whole games against a stub Admiralty on the real WG channels.</td></tr>
+</table></div>
+
+<h2 id="architecture">1. Architecture</h2>
+<p>Each round, data flows in one direction: the Admiralty's message updates the state, the brain reads the state, and navigation asks the planner for the next step.</p>
+<div class="flow">
+  <div><b>Admiralty</b>Sends Welcome, RoundOpen, RoundResult, GameOver.</div>
+  <div><b>runner</b>Receives messages, applies them, submits one action.</div>
+  <div><b>state</b>Updates position, hull, Clues and candidate cells.</div>
+  <div><b>brain</b>Chooses Declare, Move, Moor, AskClue or Hold.</div>
+  <div><b>navigation</b>Finds the first step towards a destination.</div>
+  <div><b>pathfinding</b>A* over cell and round, wind and rocks included.</div>
+</div>
+<p>The brain only reads the state, so the same state always gives the same action. It never looks at the turn mode (Sequential or Simultaneous), as the protocol requires.</p>
+
+<h2 id="loop">2. Game loop</h2>
+<p><code>RusteinShip::run</code> plays one game and returns. Calling it a second time does nothing.</p>
+<ol>
+  <li>Wait for <code>Welcome</code>. Anything else that arrives first is logged and ignored.</li>
+  <li>Build the <code>ShipState</code> from the Welcome (ship id, params, map, weather seed).</li>
+  <li>On <code>RoundOpen</code>: apply the view, decide, send <code>Submit</code> with the round's token.</li>
+  <li>On <code>RoundResult</code>: apply the events (moored, Clue answered, cell declared) and log a rejection if there was one.</li>
+  <li>On <code>GameOver</code>: stop, drop the channel endpoints and return.</li>
+</ol>
+<div class="scroll"><table>
+  <tr><th>How the game ends for the Ship</th><th>When</th></tr>
+  <tr><td><code>GameOver(reason)</code></td><td>The Admiralty ends the game (won, round cap, sunk, ...).</td></tr>
+  <tr><td><code>ChannelClosed</code></td><td>The Admiralty hangs up. The Ship stops cleanly, without panicking.</td></tr>
+  <tr><td><code>InvalidWelcome</code></td><td>The Welcome cannot build a state (for example, the map has no possible Treasure cell).</td></tr>
+</table></div>
+<div class="scroll"><table>
+  <tr><th>Sending <code>Submit</code></th><th>What the Ship does</th></tr>
+  <tr><td>Delivered</td><td>Goes on.</td></tr>
+  <tr><td>Channel full or timed out</td><td>Logs a warning and goes on: the Admiralty counts the round as <code>Hold</code>.</td></tr>
+  <tr><td>Channel gone</td><td>Stops the game (<code>ChannelClosed</code>).</td></tr>
+</table></div>
+<p>If deciding takes more than 80% of the round deadline, the Ship logs a warning.</p>
+
+<h2 id="state">3. State model</h2>
+<h3><code>ShipState</code></h3>
+<div class="scroll"><table>
+  <tr><th>Field</th><th>Type</th><th>Meaning</th></tr>
+  <tr><td><code>id</code></td><td><code>ShipId</code></td><td>Our ship; also our starting corner.</td></tr>
+  <tr><td><code>params</code></td><td><code>Params</code></td><td>The rules of this game, from the Welcome. Nothing is hard-coded.</td></tr>
+  <tr><td><code>map</code></td><td><code>M: Map</code></td><td>The public map. Generic, so tests can use a small hand-made sea.</td></tr>
+  <tr><td><code>weather_seed</code></td><td><code>Seed</code></td><td>Lets the planner compute the wind of any future round.</td></tr>
+  <tr><td><code>round</code></td><td><code>Round</code></td><td>The last round we were told about. Older views are refused.</td></tr>
+  <tr><td><code>position</code>, <code>hull</code></td><td><code>Cell</code>, <code>u32</code></td><td>Where we are and how much hull is left.</td></tr>
+  <tr><td><code>moored_at</code></td><td><code>Option&lt;IslandId&gt;</code></td><td>The Island we are moored at, if any.</td></tr>
+  <tr><td><code>islands</code></td><td><code>BTreeMap&lt;IslandId, IslandRecord&gt;</code></td><td>Islands visited: their Clues and whether we already have their full-strength Clue.</td></tr>
+  <tr><td><code>certain_clues</code></td><td><code>BTreeSet&lt;Clue&gt;</code></td><td>Clues given by Islands. Only these are trusted.</td></tr>
+  <tr><td><code>candidates</code></td><td><code>BTreeSet&lt;Cell&gt;</code></td><td>Cells that may still hold the Treasure.</td></tr>
+</table></div>
+<h3>Narrowing the Treasure</h3>
+<p>At the start, the candidates are every cell the map rules allow: clear water, not next to land, not a corner and not next to one. Each certain Clue removes the cells it rules out; each cell declared by another Ship and not won is removed too. When one candidate is left, the Treasure is known.</p>
+<div class="note">A change that would leave zero candidates is refused with <code>StateError::Contradiction</code> and the state stays as it was. A wrong Clue can never wipe out the Ship's knowledge.</div>
+<div class="scroll"><table>
+  <tr><th><code>StateError</code></th><th>When</th></tr>
+  <tr><td><code>InvalidShipId</code></td><td>The id is not one of the six corners.</td></tr>
+  <tr><td><code>NoCandidates</code></td><td>The map leaves no cell where the Treasure could be.</td></tr>
+  <tr><td><code>StaleRound</code></td><td>A view for a round older than the current one.</td></tr>
+  <tr><td><code>Contradiction</code></td><td>The change would leave no candidate cell.</td></tr>
+</table></div>
+
+<h2 id="brain">4. Decision logic</h2>
+<p><code>brain::decide</code> checks these rules in order. The first one that applies wins:</p>
+<ol class="rules">
+  <li>The Treasure is known and the Ship is on it: <code>Declare</code>.</li>
+  <li>The Treasure is known: <code>Move</code> one step towards it.</li>
+  <li>Moored at an Island that still owes its full-strength Clue: <code>AskClue</code>.</li>
+  <li>Next to an Island not visited yet: <code>Moor</code>.</li>
+  <li>Otherwise: <code>Move</code> along the shortest route to an unvisited Island, or <code>Hold</code> if there is no move to make.</li>
+</ol>
+<p>To pick the Island in rule 5, the brain plans a route to the anchorages of every unvisited Island and keeps the one reachable in the fewest rounds; on a tie, the closest in a straight line.</p>
+<h3>Rocks and hull</h3>
+<p>How much the Ship avoids rocks depends on the hull left after a hit:</p>
+<pre><code>rock_cost = rock_damage * 5 / (hull - rock_damage)   if the Ship survives the hit
+rock_cost = u32::MAX                                  if the hit would sink it</code></pre>
+<p>With a full hull a rock costs little, so the Ship cuts across when that saves rounds. As the hull drops, rocks get more expensive. The Ship never moves into a rock that would sink it: it holds instead.</p>
+
+<h2 id="route">5. Navigation and pathfinding</h2>
+<p><code>pathfinding::plan</code> is an A* search over <code>(cell, round)</code> states, so it knows the wind of every future round from the weather seed.</p>
+<div class="scroll"><table>
+  <tr><th>Rule</th><th>Value</th></tr>
+  <tr><td>Move to a neighbouring cell</td><td>cost 1, plus the rock cost if the cell is a rock</td></tr>
+  <tr><td>Hold (stay put)</td><td>cost 1</td></tr>
+  <tr><td>Sailing straight into the wind</td><td>never allowed</td></tr>
+  <tr><td>Land, cliffs, cells outside the map</td><td>never entered</td></tr>
+  <tr><td>Cells booked by other Ships</td><td>avoided for that round</td></tr>
+  <tr><td>Heuristic</td><td>hex distance to the goal (wind only makes routes longer, so it never overestimates)</td></tr>
+  <tr><td>Planning horizon (<code>navigation::HORIZON</code>)</td><td>64 rounds</td></tr>
+</table></div>
+<p>The plan has the lowest total cost, not always the fewest rounds: going around a rock can be cheaper. The six directions are always tried in the same order, so ties are broken the same way every time and games are reproducible.</p>
+<p><code>navigation::next_step</code> asks for a new plan every round, because the wind changes and the other Ships move. It returns <code>Arrived</code>, <code>Move(cell)</code>, <code>Hold</code> or <code>Unreachable</code>.</p>
+
+<h3>Messages from other Ships</h3>
+<p>Letters in the inbox are counted and logged, but never used: only Clues from Islands are certain, so a Ship sending false Clues cannot mislead ours. The integration tests check that the Ship still wins with 50 false letters every round.</p>
+
+<h2 id="logging">6. Logging</h2>
+<p>The Ship logs through the <code>log</code> crate. Before the Welcome the target is <code>ship</code>; after it, <code>ship::&lt;id&gt;</code>, so the logs of six Ships in one game can be told apart.</p>
+<div class="scroll"><table>
+  <tr><th>Level</th><th>Used for</th></tr>
+  <tr><td><code>info</code></td><td>Game over, channel disconnected, how the Ship stopped.</td></tr>
+  <tr><td><code>warn</code></td><td>Rejected action, Submit not delivered, slow decision, view or Clue not applied, unexpected message.</td></tr>
+  <tr><td><code>debug</code></td><td>Every message received and sent, Island answers, letters discarded.</td></tr>
+</table></div>
+
+<h2 id="tests">7. Tests</h2>
+<p>Run them with <code>cargo test -p rustein-island-ship</code>.</p>
+<h3>Unit tests (124)</h3>
+<p>State updates and errors, candidate narrowing, every decision rule, rock costs, pathfinding with wind and rocks, property-based tests with <code>proptest</code> for the state and the brain, and the runner: Welcome handling, closed channels, full channels, rejected actions, playing only once.</p>
+<h3>Integration tests (6)</h3>
+<p>A stub Admiralty plays whole games with the Ship over the real WG channels, with the Ship on its own thread. Each test fails if the Ship panics, hangs up early, or does not stop after <code>GameOver</code>.</p>
+<div class="scroll"><table>
+  <tr><th>Test</th><th>Checks that the Ship</th></tr>
+  <tr><td><code>visits_<wbr>both_<wbr>islands_<wbr>narrows_<wbr>to_<wbr>the_<wbr>treasure_<wbr>and_<wbr>wins</code></td><td>moors at both Islands, narrows the candidates to one cell, sails there and wins</td></tr>
+  <tr><td><code>wins_<wbr>when_<wbr>every_<wbr>rival_<wbr>ignores_<wbr>it</code></td><td>wins when no other Ship acts or writes</td></tr>
+  <tr><td><code>wins_<wbr>when_<wbr>flooded_<wbr>with_<wbr>lying_<wbr>letters</code></td><td>wins with 50 false letters every round</td></tr>
+  <tr><td><code>wins_with_non_default_params</code></td><td>works with different game parameters</td></tr>
+  <tr><td><code>islands_<wbr>without_<wbr>clues_<wbr>end_<wbr>cleanly_<wbr>at_<wbr>the_<wbr>round_<wbr>cap</code></td><td>stops cleanly when it cannot find the Treasure</td></tr>
+  <tr><td><code>stops_<wbr>cleanly_<wbr>at_<wbr>a_<wbr>tiny_<wbr>round_<wbr>cap</code></td><td>stops cleanly after only 2 rounds</td></tr>
+</table></div>
+
+<h2 id="limits">8. Limits and roadmap</h2>
+<h3>Current limits</h3>
+<ul>
+  <li>The stub Admiralty of the integration tests has no wind, rocks or hull damage; those rules are covered by the unit tests of the brain and the planner.</li>
+  <li>Letters from other Ships are ignored, even when they are true.</li>
+  <li>Destinations more than 64 rounds away are reported as unreachable.</li>
+</ul>
+<h3>Planned work</h3>
+<div class="scroll"><table>
+  <tr><th>Issue</th><th>Work</th></tr>
+  <tr><td>#38</td><td>Use unverified Clues from other Ships.</td></tr>
+  <tr><td>#39</td><td>Advanced Ship.</td></tr>
+  <tr><td>#40</td><td>Alliances and attacks against other Ships.</td></tr>
+  <tr><td>#41</td><td>Island strategy: waiting, casting off, revisiting, hull repairs.</td></tr>
+  <tr><td>#44</td><td><code>brain::decide</code> returns the WG <code>Action</code> directly.</td></tr>
+</table></div>
+
+<footer>Rustein Island group, Advanced Programming 2026/27, University of Trento. The API reference can be built with <code>cargo doc -p rustein-island-ship --open</code>.<div class="sign">
+  <svg class="crab" viewBox="-70 -60 160 100" role="img" aria-label="A small Rust crab stamping the file">
+    <title>A small Rust crab, officially stamping the file</title>
+    <ellipse cx="0" cy="28" rx="46" ry="5" fill="#000" opacity=".15"/>
+    <path d="M-30 12 l-16 12 M-26 16 l-12 14 M-20 18 l-6 14 M30 12 l16 12 M26 16 l12 14 M20 18 l6 14" stroke="#c2410c" stroke-width="4" stroke-linecap="round"/>
+    <path d="M-36 4 Q-38 -18 0 -20 Q38 -18 36 4 Q30 18 0 18 Q-30 18 -36 4 Z" fill="#f74c00"/>
+    <path d="M-30 -6 Q0 -24 30 -6 Q24 -14 0 -16 Q-24 -14 -30 -6 Z" fill="#ff7a33"/>
+    <path d="M-34 -2 Q-48 -10 -52 -24" fill="none" stroke="#f74c00" stroke-width="5" stroke-linecap="round"/>
+    <path d="M-52 -24 q-14 -4 -12 -16 q8 2 10 8 q2 -10 12 -10 q2 10 -10 18 z" fill="#f74c00"/>
+    <path d="M34 0 Q52 0 60 8" fill="none" stroke="#f74c00" stroke-width="5" stroke-linecap="round"/>
+    <rect x="62" y="-14" width="8" height="22" rx="3" fill="#7a4a22"/>
+    <rect x="54" y="8" width="24" height="10" rx="2" fill="#3b2a1e"/>
+    <rect x="52" y="18" width="28" height="4" rx="1" fill="#b3122b"/>
+    <path d="M60 8 q4 -6 10 -2" fill="#f74c00"/>
+    <path d="M-8 -18 l-2 -12 M8 -18 l2 -12" stroke="#c2410c" stroke-width="3" stroke-linecap="round"/>
+    <circle cx="-10" cy="-32" r="6" fill="#fff"/><circle cx="10" cy="-32" r="6" fill="#fff"/>
+    <circle cx="-7" cy="-31" r="3" fill="#111"/><circle cx="13" cy="-31" r="3" fill="#111"/>
+    <circle cx="-6" cy="-32" r="1" fill="#fff"/><circle cx="14" cy="-32" r="1" fill="#fff"/>
+    <path d="M-8 2 Q0 9 8 2" fill="none" stroke="#5a1a00" stroke-width="2.5" stroke-linecap="round"/>
+    <circle cx="-20" cy="2" r="4" fill="#ff9e6b" opacity=".8"/><circle cx="20" cy="2" r="4" fill="#ff9e6b" opacity=".8"/>
+  </svg>
+  <span class="end">END OF FILE</span>
+</div></footer>
+</main>
+
+<script>
+{
+  // raise the tab of the section on screen
+  const tabs = [...document.querySelectorAll('.toc a')];
+  const parts = tabs.map(a => document.querySelector(a.getAttribute('href')));
+  const pick = () => {
+    let i = 0;
+    for (let k = 0; k < parts.length; k++) {
+      if (parts[k].getBoundingClientRect().top < 140) i = k;
+    }
+    tabs.forEach((a, k) => a.classList.toggle('on', k === i));
+  };
+  addEventListener('scroll', pick, { passive: true });
+  addEventListener('resize', pick);
+  pick();
+}
+</script>
+</body>
+</html>
