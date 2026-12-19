@@ -14,6 +14,7 @@ pub use runner::RusteinShip;
 pub use state::{IslandRecord, OwnStatus, ShipState, StateError};
 
 pub mod brain;
+pub mod islands;
 pub mod navigation;
 pub mod pathfinding;
 pub mod state;
