@@ -1,9 +1,10 @@
 #![deny(unsafe_code)]
 #![deny(clippy::pedantic)]
+#![allow(clippy::assert_is_empty)]
 
 use ap_2026_common_code::geometry::Map;
 use ap_2026_common_code::messages::harness_prelude::{
-    AdmiraltyChannelManager, AdmiraltyMessageManager, AdmiraltyToShip,
+    AdmiraltyChannelManager, AdmiraltyMessageManager, AdmiraltyToShip, CommsOutcome,
 };
 use ap_2026_common_code::shared::{Params, Seed, ShipId};
 use rand::SeedableRng;
@@ -23,16 +24,19 @@ fn conflict_order(game_seed: Seed) -> Vec<ShipId> {
 
 /// Moves first ship to the end, called after every round.
 fn rotate(order: &mut [ShipId]) {
-    order.rotate_left(1);
+    if !order.is_empty() {
+        order.rotate_left(1);
+    }
 }
 
-/// Sends welcome to every ship.
+/// Sends welcome to every ship and returns the ones that didn't get it.
 fn send_welcome<T: Map + Clone + PartialEq + Send>(
     admiralty: &mut AdmiraltyChannelManager<T>,
     params: Params,
     map: &T,
     weather_seed: Seed,
-) {
+) -> Result<(), Vec<(ShipId, CommsOutcome<AdmiraltyToShip<T>>)>> {
+    let mut failed = Vec::new();
     let mut roster: Vec<ShipId> = Vec::new();
     for i in 0..6 {
         roster.push(ShipId(i));
@@ -45,8 +49,15 @@ fn send_welcome<T: Map + Clone + PartialEq + Send>(
             map: map.clone(),
             weather_seed,
         };
-        let _ = admiralty.send_to_ship(r, welcome);
+        let outcome = admiralty.send_to_ship(r, welcome);
+        if !matches!(outcome, CommsOutcome::Success(_)) {
+            failed.push((r, outcome));
+        }
     }
+    if failed.is_empty() {
+        return Ok(());
+    }
+    Err(failed)
 }
 
 #[cfg(test)]
@@ -91,10 +102,17 @@ mod tests {
             cells.push((c, Terrain::Clear));
         }
         let map = DefaultMap::try_new(4, cells).expect("a valid map of radius 4");
-        send_welcome(&mut admiralty, Params::default(), &map, 67);
+        assert!(send_welcome(&mut admiralty, Params::default(), &map, 67).is_ok());
         for (id, ship) in &ships {
             let message = ship.receive_from_admiralty();
             assert!(matches!(message, CommsOutcome::Success(Some(AdmiraltyToShip::Welcome {ship: s, ..})) if s == *id));
         }
+    }
+
+    #[test]
+    fn rotate_empty() {
+        let mut ships: Vec<ShipId> = Vec::new();
+        rotate(&mut ships);
+        assert!(ships.is_empty());
     }
 }
