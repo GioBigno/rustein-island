@@ -29,13 +29,16 @@ fn rotate(order: &mut [ShipId]) {
     }
 }
 
+/// A ship with no Welcome, and what went wrong.
+type FailedSend<T> = (ShipId, CommsOutcome<AdmiraltyToShip<T>>);
+
 /// Sends welcome to every ship and returns the ones that didn't get it.
 fn send_welcome<T: Map + Clone + PartialEq + Send>(
     admiralty: &mut AdmiraltyChannelManager<T>,
     params: Params,
     map: &T,
     weather_seed: Seed,
-) -> Result<(), Vec<(ShipId, CommsOutcome<AdmiraltyToShip<T>>)>> {
+) -> Result<(), Vec<FailedSend<T>>> {
     let mut failed = Vec::new();
     let mut roster: Vec<ShipId> = Vec::new();
     for i in 0..6 {
